@@ -4,6 +4,8 @@
 
 Part of the Lynx family of amateur DATV tools by G8YTZ.
 
+![Lynx-Edge dashboard: live signal flow from the Lynx-Tx tap to BATC, a club edge server and a shack monitor](docs/dashboard.png)
+
 ```
 Lynx-Tx --SRT--> Lynx-Edge ingest --+--> RTMP  H.264 1080p --> BATC
                                     +--> SRT   copy (as transmitted) --> edge server
@@ -54,13 +56,16 @@ Options: `-InstallDir`, `-GuiPort`, `-SrtPort`, and `-Uninstall` (removes the se
 
 ## Set it up
 
+![Lynx-Edge config portal: input, RTMP and SRT outputs](docs/config.png)
+
+
 1. Browse to `http://<edge-box>:8081` and open **Config**.
 2. **Input:** Leave it as Listener on port 9000 unless you need something else.
 3. **Outputs:** Add RTMP or SRT outputs, tick **Enabled**, then **Save and apply**.
    - BATC: `rtmp://rtmp.batc.org.uk/live/<streamname>-<streamkey>` (both from your BATC dashboard).
 4. On the Lynx-Tx, set **SRT out** to call `<edge-box>:9000`.
 
-The diagram goes green, leg by leg, as each one comes up.
+The diagram goes green, leg by leg, as each one comes up. (The screenshots show software H.264, because they were taken on a test box without Quick Sync; on an Intel mini PC, choose the Quick Sync options.)
 
 ## Watching an SRT output
 
