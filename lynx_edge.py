@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import threading
 import time
@@ -28,11 +29,12 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
 FANOUT_BASE_PORT = 10001
+METER_PORT = 10000              # ingest also feeds this port so Lynx-Edge can measure the input rate
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 UPDATE_VERSION_URL = "https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/lynx_edge.py"
 UPDATE_ZIP_URL = "https://github.com/G8YTZ/Lynx-Edge/archive/refs/heads/main.zip"
@@ -114,8 +116,8 @@ def check_listen_ports(data: dict) -> None:
             port = int(o.get("port", 0))
             if port in used:
                 raise ValueError(f"{o.get('name')}: port {port} is already used by {used[port]}")
-            if FANOUT_BASE_PORT <= port < FANOUT_BASE_PORT + 100:
-                raise ValueError(f"{o.get('name')}: ports {FANOUT_BASE_PORT}-{FANOUT_BASE_PORT + 99} are used internally")
+            if METER_PORT <= port < FANOUT_BASE_PORT + 100:
+                raise ValueError(f"{o.get('name')}: ports {METER_PORT}-{FANOUT_BASE_PORT + 99} are used internally")
             used[port] = o.get("name")
 
 
@@ -156,12 +158,10 @@ def ingest_cmd() -> list:
     url = srt_url(host, i["port"], i["mode"], i.get("latency_ms", 200),
                   i.get("passphrase", ""), i.get("streamid", ""))
     cmd = base_cmd() + ["-i", url, "-map", "0:v?", "-map", "0:a?", "-c", "copy"]
-    targets = [f"[f=mpegts:onfail=ignore]udp://127.0.0.1:{fan_port(o['id'])}?pkt_size=1316"
-               for o in cfg["outputs"]]
-    if targets:
-        cmd += ["-f", "tee", "|".join(targets)]
-    else:
-        cmd += ["-f", "null", "-"]
+    targets = [f"[f=mpegts:onfail=ignore]udp://127.0.0.1:{METER_PORT}?pkt_size=1316"]
+    targets += [f"[f=mpegts:onfail=ignore]udp://127.0.0.1:{fan_port(o['id'])}?pkt_size=1316"
+                for o in cfg["outputs"]]
+    cmd += ["-f", "tee", "|".join(targets)]
     return cmd
 
 
@@ -413,6 +413,47 @@ class Supervised:
         }
 
 
+class InputMeter:
+    """Counts the bytes the ingest delivers, giving the true incoming bitrate."""
+
+    def __init__(self, port: int):
+        self.port, self.kbps, self.last = port, 0.0, 0.0
+        threading.Thread(target=self._run, name="meter", daemon=True).start()
+
+    def _run(self) -> None:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+        except OSError:
+            pass
+        sock.bind(("127.0.0.1", self.port))
+        sock.settimeout(1.0)
+        count, t0 = 0, time.time()
+        while True:
+            try:
+                count += len(sock.recv(65536))
+                self.last = time.time()
+            except socket.timeout:
+                pass
+            except OSError:
+                time.sleep(0.5)
+            now = time.time()
+            if now - t0 >= 1.0:
+                rate = count * 8 / 1000 / (now - t0)
+                self.kbps = rate if self.kbps == 0 else self.kbps * 0.7 + rate * 0.3   # smooth over a few seconds
+                if now - self.last > 3:
+                    self.kbps = 0.0
+                count, t0 = 0, now
+
+
+meter = None
+
+
+def kbps_of(bitrate) -> float:
+    m = re.match(r"([\d.]+)\s*kbits/s", str(bitrate or ""))
+    return float(m.group(1)) if m else 0.0
+
+
 ingest = Supervised("ingest", "Input", ingest_cmd)
 outputs: dict = {}
 
@@ -545,6 +586,8 @@ def restart_self(delay: float = 1.5) -> None:
 
 @asynccontextmanager
 async def lifespan(_app):
+    global meter
+    meter = InputMeter(METER_PORT)
     ingest.name = cfg["input"].get("name") or "Input"
     ingest.start()
     for o in cfg["outputs"]:
@@ -588,7 +631,13 @@ def api_status():
         inp["target"] = f"{i['mode']} {i.get('host') or '0.0.0.0'}:{i['port']}"
         inp.update(mode=i["mode"], port=i["port"], latency_ms=i.get("latency_ms", 200),
                    source_label=i.get("source_label", "Lynx-Tx"))
-    return {"version": VERSION, "input": inp, "outputs": outs,
+        in_kbps = meter.kbps if meter and inp["state"] == "live" else 0.0
+        if in_kbps:
+            inp["bitrate"] = f"{in_kbps:.1f}kbits/s"
+        out_kbps = sum(kbps_of(o["bitrate"]) for o in outs if o["state"] == "live")
+        data = {"in_mbps": round(in_kbps / 1000, 2), "out_mbps": round(out_kbps / 1000, 2),
+                "uplink_mbps": float(cfg.get("uplink_mbps", 0) or 0)}
+    return {"version": VERSION, "input": inp, "outputs": outs, "data": data,
             "edge_label": cfg.get("edge_label", "Lynx-Edge"),
             "http_port": cfg.get("http_port", 8081)}
 

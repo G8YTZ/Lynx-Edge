@@ -22,6 +22,7 @@ Lynx-Tx --SRT--> Lynx-Edge ingest --+--> RTMP  H.264 1080p --> BATC
 - **Resolution:** 2160p, 1080p or 720p, down-scaling only.
 - **Follows the source:** When the transmitted format changes (AAC to AC-3, say), the outputs restart themselves to match.
 - **Dashboard:** A live diagram of every port and leg, coloured by state, with codec, resolution, sound format, bitrate and speed for each.
+- **Data line:** Total in and out, measured live, against an optional uplink budget set in Config.
 - **Bitfocus Companion:** Start, stop and restart outputs from buttons.
 - **One-click updates:** The dashboard shows an Update button when a newer version is on GitHub.
 
