@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lynx-Edge</title>
+<style>
+  :root {
+    --red: #e10a0a; --red-dk: #a80000; --bg: #121214; --panel: #1c1c20; --line: #2c2c33;
+    --text: #f2f2f4; --muted: #9a9aa6; --live: #22c55e; --wait: #f59e0b; --bad: #ef4444; --off: #5b5b66;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, "Segoe UI", sans-serif; }
+  header { background: var(--red); display: flex; align-items: center; gap: 24px; padding: 0 24px; height: 56px; }
+  header h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: .5px; }
+  header h1 span { font-weight: 400; opacity: .85; }
+  nav { display: flex; gap: 4px; margin-left: auto; }
+  nav button { background: transparent; color: #fff; border: 0; padding: 8px 16px; border-radius: 20px; font-weight: 600; cursor: pointer; font-size: 14px; }
+  nav button.on { background: #fff; color: var(--red); }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px; }
+  .tab { display: none; } .tab.on { display: block; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 18px; }
+  h2 { margin: 0 0 12px; font-size: 16px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); }
+  #diagram svg { width: 100%; height: auto; display: block; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(440px, 1fr)); gap: 16px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-left: 5px solid var(--off); border-radius: 12px; padding: 14px 16px; }
+  .card.live { border-left-color: var(--live); } .card.waiting { border-left-color: var(--wait); }
+  .card.retrying { border-left-color: var(--bad); }
+  .card h3 { margin: 0; font-size: 17px; display: flex; align-items: center; gap: 8px; }
+  .badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 10px; text-transform: uppercase; background: var(--off); color: #fff; }
+  .badge.live { background: var(--live); color: #04210f; } .badge.waiting { background: var(--wait); color: #2a1900; }
+  .badge.retrying { background: var(--bad); }
+  .meta { color: var(--muted); font-size: 13px; margin: 4px 0 10px; word-break: break-all; }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+  .stats div { background: #26262c; border-radius: 8px; padding: 6px 8px; }
+  .stats b { display: block; font-size: 15px; white-space: nowrap; } .stats small { color: var(--muted); font-size: 11px; text-transform: uppercase; }
+  .media { font-weight: 600; font-size: 14px; margin-bottom: 8px; }
+  .lastlog { font: 12px ui-monospace, Consolas, monospace; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 10px; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  button.b { background: #2e2e36; color: var(--text); border: 1px solid #3a3a44; padding: 7px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
+  button.b:hover { border-color: var(--red); }
+  button.go { background: var(--red); border-color: var(--red); color: #fff; }
+  button.go:hover { background: var(--red-dk); }
+  pre.log { background: #0b0b0d; border-radius: 8px; padding: 10px; max-height: 280px; overflow: auto; font: 12px ui-monospace, Consolas, monospace; margin: 10px 0 0; white-space: pre-wrap; word-break: break-all; display: none; }
+  /* config */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 16px; }
+  label { display: block; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .5px; }
+  input, select { width: 100%; margin-top: 4px; background: #0f0f12; color: var(--text); border: 1px solid #34343d; border-radius: 8px; padding: 8px 10px; font: inherit; }
+  input:focus, select:focus { outline: none; border-color: var(--red); }
+  input:disabled, select:disabled { opacity: .35; }
+  .wide { grid-column: 1 / -1; }
+  .outhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .outhead h3 { margin: 0; font-size: 16px; }
+  .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  #msg { font-weight: 600; } #msg.ok { color: var(--live); } #msg.err { color: var(--bad); }
+  .hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 10px 0 30px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Lynx-Edge <span id="edgeLabel"></span></h1>
+  <nav>
+    <button data-tab="dash" class="on">Dashboard</button>
+    <button data-tab="config">Config</button>
+  </nav>
+</header>
+
+<main>
+  <section id="dash" class="tab on">
+    <div class="panel"><h2>Signal flow</h2><div id="diagram"></div></div>
+    <div class="cards" id="cards"></div>
+  </section>
+
+  <section id="config" class="tab">
+    <div class="panel">
+      <h2>Edge box</h2>
+      <div class="grid">
+        <div><label>Diagram label<input data-k="edge_label"></label></div>
+        <div><label>Web port (restart to apply)<input data-k="http_port" type="number"></label></div>
+        <div class="wide"><label>ffmpeg path (blank uses PATH)<input data-k="ffmpeg" placeholder="C:\ffmpeg\bin\ffmpeg.exe"></label></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Input: Lynx-Tx SRT tap</h2>
+      <div class="grid">
+        <div><label>Name<input data-k="input.name"></label></div>
+        <div><label>Source label<input data-k="input.source_label"></label></div>
+        <div><label>Mode<select data-k="input.mode">
+          <option value="listener">Listener (Tx calls this box)</option>
+          <option value="caller">Caller (this box dials the Tx)</option></select></label></div>
+        <div><label>Host (listener: 0.0.0.0, caller: Tx address)<input data-k="input.host"></label></div>
+        <div><label>Port<input data-k="input.port" type="number"></label></div>
+        <div><label>Latency ms<input data-k="input.latency_ms" type="number"></label></div>
+        <div><label>Passphrase (10 to 79 chars, blank for none)<input data-k="input.passphrase" type="password"></label></div>
+        <div><label>Stream ID<input data-k="input.streamid"></label></div>
+      </div>
+    </div>
+    <div id="outCfg"></div>
+    <div class="panel toolbar">
+      <button class="b" onclick="addOut('rtmp')">+ RTMP output</button>
+      <button class="b" onclick="addOut('srt')">+ SRT output</button>
+      <span style="flex:1"></span>
+      <span id="msg"></span>
+      <button class="b" onclick="loadCfg()">Revert</button>
+      <button class="b go" onclick="saveCfg()">Save and apply</button>
+    </div>
+    <p class="hint">Saving restarts only what changed. Changing the input or adding or removing an output briefly restarts the ingest, and every output follows it.</p>
+  </section>
+</main>
+<footer id="foot"></footer>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const CODEC = {hevc: "H.265", h264: "H.264", ac3: "AC-3", eac3: "E-AC-3", aac: "AAC", mp2: "MP2", mp3: "MP3", av1: "AV1"};
+function fmtRes(v) {
+  if (!v || !v.height) return "";
+  const p = v.height >= 2160 ? "2160p" : v.height + "p";
+  const fps = v.fps ? (+v.fps % 1 ? (+v.fps).toFixed(2) : Math.round(+v.fps)) : "";
+  return `${p}${fps}`;
+}
+function fmtMedia(m) {
+  if (!m) return "";
+  const parts = [];
+  if (m.video) parts.push(`${CODEC[m.video.codec] || m.video.codec.toUpperCase()} ${fmtRes(m.video)}`.trim());
+  if (m.audio) {
+    let lay = (m.audio.layout || "").replace(/\(.*\)/, "");
+    parts.push(`${CODEC[m.audio.codec] || m.audio.codec.toUpperCase()} ${lay}`.trim());
+  }
+  return parts.join(" · ");
+}
+function fmtRate(r) {
+  if (!r || r === "N/A") return "-";
+  const m = /([\d.]+)\s*kbits\/s/.exec(r);
+  if (!m) return r;
+  const k = +m[1];
+  return k >= 1000 ? (k / 1000).toFixed(2) + " Mb/s" : Math.round(k) + " kb/s";
+}
+const COL = {live:"#22c55e", waiting:"#f59e0b", retrying:"#ef4444", stopped:"#5b5b66"};
+const openLogs = new Set();
+let cfg = null;
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.id === b.dataset.tab));
+  if (b.dataset.tab === "config") loadCfg();
+});
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.statusText);
+  return j;
+}
+
+function fmtUp(s) {
+  if (!s) return "-";
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h}h ${m}m` : `${m}m ${s % 60}s`;
+}
+
+/* ---------- diagram ---------- */
+function drawDiagram(st) {
+  const outs = st.outputs, n = Math.max(outs.length, 1);
+  const rowH = 86, H = Math.max(200, n * rowH + 40), W = 1120;
+  const midY = H / 2, inp = st.input;
+  const box = (x, y, w, h, title, sub, sub2, colour) => `
+    <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="#26262c" stroke="${colour}" stroke-width="2"/>
+    <text x="${x + w/2}" y="${y + 24}" fill="#f2f2f4" font-size="15" font-weight="700" text-anchor="middle">${esc(title)}</text>
+    <text x="${x + w/2}" y="${y + 44}" fill="#9a9aa6" font-size="12" text-anchor="middle">${esc(sub)}</text>
+    ${sub2 ? `<text x="${x + w/2}" y="${y + 61}" fill="#9a9aa6" font-size="12" text-anchor="middle">${esc(sub2)}</text>` : ""}`;
+  const wire = (x1, y1, x2, y2, colour, label, dashed) => {
+    const mx = (x1 + x2) / 2;
+    return `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" fill="none" stroke="${colour}" stroke-width="3" ${dashed ? 'stroke-dasharray="6 6"' : ""}/>
+      <text x="${mx}" y="${(y1 + y2) / 2 - 8}" fill="#cfcfd6" font-size="11" text-anchor="middle">${esc(label)}</text>`;
+  };
+  let s = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg" font-family="system-ui, Segoe UI, sans-serif">`;
+  const ic = COL[inp.state];
+  s += box(6, midY - 40, 184, 80, inp.source_label || "Lynx-Tx", "SRT tap (H.265 TS)",
+           inp.mode === "listener" ? "caller" : "listener", ic);
+  s += wire(190, midY, 300, midY, ic,
+            `SRT :${inp.port}, ${inp.latency_ms} ms`, inp.state !== "live");
+  s += box(300, midY - 56, 260, 112, st.edge_label || "Lynx-Edge",
+           `Ingest: ${inp.mode} :${inp.port}  ·  GUI :${st.http_port}`,
+           inp.state === "live" ? (fmtMedia(inp.media.in) || "receiving") : "no signal", ic);
+  s += `<text x="430" y="${midY + 46}" fill="${ic}" font-size="12" font-weight="700" text-anchor="middle">${inp.state.toUpperCase()}</text>`;
+  outs.forEach((o, i) => {
+    const y = 20 + i * rowH + rowH / 2 - (n * rowH - (H - 40)) / 2;
+    const c = COL[o.state];
+    s += wire(560, midY, 620, y, c, "", o.state !== "live");
+    s += box(620, y - 36, 220, 72, o.name, `ffmpeg ← udp 127.0.0.1:${o.fan_port}`,
+             fmtMedia(o.media.out) || o.detail, c);
+    s += wire(840, y, 900, y, c, o.bitrate ? fmtRate(o.bitrate) : "", o.state !== "live");
+    s += box(900, y - 36, 210, 72, o.type === "rtmp" ? "RTMP" : "SRT", o.target, o.state.toUpperCase(), c);
+  });
+  if (!outs.length) s += `<text x="840" y="${midY}" fill="#9a9aa6" font-size="14" text-anchor="middle">No outputs configured</text>`;
+  $("#diagram").innerHTML = s + "</svg>";
+}
+
+/* ---------- cards ---------- */
+function card(p, isInput) {
+  const k = p.key;
+  const btns = isInput
+    ? `<button class="b" onclick="act('/api/input/restart')">Restart ingest</button>`
+    : (p.enabled
+        ? `<button class="b" onclick="act('/api/output/${k}/stop')">Stop</button>
+           <button class="b" onclick="act('/api/output/${k}/restart')">Restart</button>`
+        : `<button class="b go" onclick="act('/api/output/${k}/start')">Start</button>`);
+  return `<div class="card ${p.state}" id="card-${k}">
+    <h3>${esc(p.name)} <span class="badge ${p.state}">${p.state}</span></h3>
+    <div class="meta">${esc(p.target)}${p.detail ? " · " + esc(p.detail) : ""}</div>
+    <div class="stats">
+      <div><b>${esc(fmtRate(p.bitrate))}</b><small>Bitrate</small></div>
+      <div><b>${esc(p.speed || "-")}</b><small>Speed</small></div>
+      <div><b>${fmtUp(p.uptime)}</b><small>Up</small></div>
+      <div><b>${p.restarts}</b><small>Restarts</small></div>
+    </div>
+    <div class="media">${isInput
+        ? (fmtMedia(p.media.in) ? "In: " + esc(fmtMedia(p.media.in)) : "No signal")
+        : (fmtMedia(p.media.out) ? "Out: " + esc(fmtMedia(p.media.out)) : "Not sending")}</div>
+    <div class="lastlog" title="${esc(p.last_log)}">${esc(p.last_log || "")}</div>
+    <div class="btns">${btns}<button class="b" onclick="toggleLog('${k}')">${openLogs.has(k) ? "Hide log" : "Log"}</button></div>
+    <pre class="log" id="log-${k}" style="display:${openLogs.has(k) ? "block" : "none"}"></pre>
+  </div>`;
+}
+
+async function refresh() {
+  try {
+    const st = await api("/api/status");
+    $("#edgeLabel").textContent = st.edge_label || "";
+    drawDiagram(st);
+    $("#cards").innerHTML = card(st.input, true) + st.outputs.map(o => card(o, false)).join("");
+    for (const k of openLogs) loadLog(k);
+    $("#foot").textContent = `Lynx-Edge v${st.version} · G8YTZ · updated ${new Date().toLocaleTimeString("en-GB")}`;
+  } catch (e) {
+    $("#foot").textContent = "Lost contact with Lynx-Edge: " + e.message;
+  }
+}
+
+async function act(path) {
+  try { await api(path, {method: "POST"}); } catch (e) { alertMsg(e.message); }
+  setTimeout(refresh, 400);
+}
+function alertMsg(m) { $("#foot").textContent = m; }
+
+function toggleLog(k) { openLogs.has(k) ? openLogs.delete(k) : openLogs.add(k); refresh(); }
+async function loadLog(k) {
+  const el = document.getElementById("log-" + k);
+  if (!el) return;
+  try {
+    const j = await api("/api/log/" + k);
+    const atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 20;
+    el.textContent = j.log.join("\n");
+    if (atEnd) el.scrollTop = el.scrollHeight;
+  } catch (e) {}
+}
+
+/* ---------- config portal ---------- */
+const OUT_FIELDS = {
+  rtmp: [["name","Name"],["id","ID (used by Companion URLs)"],["url","RTMP URL including stream key","password"],
+         ["video","Video","select:h264_qsv=H.264 Quick Sync (N95 GPU)|libx264=H.264 software|copy=Copy H.265 (Enhanced RTMP only)"],
+         ["scale","Output resolution (16:9)","select:source=Same as source|2160=2160p UHD|1080=1080p|720=720p"],
+         ["video_bitrate_k","Video kb/s","number"],["audio_bitrate_k","AAC kb/s","number"],["gop","GOP frames","number"],
+         ["extra_args","Extra ffmpeg args","wide"]],
+  srt:  [["name","Name"],["id","ID (used by Companion URLs)"],["host","Destination host"],["port","Port","number"],
+         ["latency_ms","Latency ms","number"],["passphrase","Passphrase (10 to 79 chars)","password"],
+         ["streamid","Stream ID"],
+         ["video","Video","select:copy=Copy (as transmitted)|hevc_qsv=H.265 Quick Sync (N95 GPU)|h264_qsv=H.264 Quick Sync (N95 GPU)|libx264=H.264 software"],
+         ["scale","Output resolution (16:9, re-encode only)","select:source=Same as source|2160=2160p UHD|1080=1080p|720=720p"],
+         ["video_bitrate_k","Video kb/s (re-encode only)","number"],["gop","GOP frames","number"],
+         ["extra_args","Extra ffmpeg args","wide"]]
+};
+
+function get(obj, path) { return path.split(".").reduce((o, k) => o?.[k], obj); }
+function put(obj, path, v) { const ks = path.split("."); const last = ks.pop(); ks.reduce((o, k) => o[k], obj)[last] = v; }
+
+async function loadCfg() {
+  cfg = await api("/api/config");
+  document.querySelectorAll("#config [data-k]").forEach(el => el.value = get(cfg, el.dataset.k) ?? "");
+  drawOutCfg();
+  setMsg("");
+}
+
+function drawOutCfg() {
+  $("#outCfg").innerHTML = cfg.outputs.map((o, i) => {
+    const fields = OUT_FIELDS[o.type].map(([k, lab, kind = ""]) => {
+      const v = esc(o[k] ?? "");
+      let inp;
+      if (kind.startsWith("select:")) {
+        inp = `<select data-o="${i}" data-f="${k}">` + kind.slice(7).split("|").map(p => {
+          const [val, txt] = p.split("=");
+          return `<option value="${val}" ${o[k] === val ? "selected" : ""}>${txt}</option>`;
+        }).join("") + "</select>";
+      } else {
+        const type = kind === "number" ? "number" : kind === "password" ? "password" : "text";
+        inp = `<input data-o="${i}" data-f="${k}" type="${type}" value="${v}">`;
+      }
+      return `<div class="${kind === "wide" ? "wide" : ""}"><label>${lab}${inp}</label></div>`;
+    }).join("");
+    return `<div class="panel">
+      <div class="outhead"><h3>${o.type.toUpperCase()} output ${i + 1}</h3>
+        <div class="btns">
+          <label style="display:flex;align-items:center;gap:6px;text-transform:none;font-size:14px;color:var(--text)">
+            <input type="checkbox" data-o="${i}" data-f="enabled" ${o.enabled ? "checked" : ""} style="width:auto;margin:0"> Enabled</label>
+          <button class="b" onclick="moveOut(${i},-1)">↑</button><button class="b" onclick="moveOut(${i},1)">↓</button>
+          <button class="b" onclick="delOut(${i})">Delete</button></div></div>
+      <div class="grid">${fields}</div>
+      <p class="hint" id="note-${i}"></p></div>`;
+  }).join("");
+  cfg.outputs.forEach((o, i) => applyGrey(i));
+  document.querySelectorAll('#outCfg select[data-f="video"], #outCfg select[data-f="scale"]')
+    .forEach(el => el.addEventListener("change", () => applyGrey(+el.dataset.o)));
+}
+
+function applyGrey(i) {
+  const q = f => document.querySelector(`#outCfg [data-o="${i}"][data-f="${f}"]`);
+  const type = cfg.outputs[i].type, video = q("video"), scale = q("scale");
+  if (!video) return;
+  const copy = video.value === "copy";
+  const autoCopy = type === "srt" && video.value === "hevc_qsv" && scale && scale.value === "source";
+  if (scale) scale.disabled = copy;
+  ["video_bitrate_k", "gop"].forEach(f => { const el = q(f); if (el) el.disabled = copy || autoCopy; });
+  const note = document.getElementById("note-" + i);
+  note.textContent = copy ? "Copy: the stream goes out exactly as transmitted, so resolution, bitrate and GOP don't apply."
+    : autoCopy ? "Same as source in H.265: no point re-encoding, so this output copies the stream as transmitted."
+    : "";
+}
+
+function collect() {
+  document.querySelectorAll("#config [data-k]").forEach(el => {
+    put(cfg, el.dataset.k, el.type === "number" ? Number(el.value) : el.value);
+  });
+  document.querySelectorAll("#outCfg [data-o]").forEach(el => {
+    const o = cfg.outputs[+el.dataset.o];
+    o[el.dataset.f] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
+  });
+}
+
+function addOut(type) {
+  collect();
+  const n = cfg.outputs.length + 1;
+  cfg.outputs.push(type === "rtmp"
+    ? {id: `rtmp${n}`, name: `RTMP ${n}`, enabled: false, type, url: "rtmp://", video: "h264_qsv", scale: "1080",
+       video_bitrate_k: 4000, audio_bitrate_k: 128, gop: 50, extra_args: ""}
+    : {id: `srt${n}`, name: `SRT ${n}`, enabled: false, type, host: "", port: 9000, latency_ms: 500,
+       passphrase: "", streamid: "", video: "copy", scale: "source", video_bitrate_k: 2000, gop: 50,
+       extra_args: ""});
+  drawOutCfg();
+}
+function delOut(i) { collect(); cfg.outputs.splice(i, 1); drawOutCfg(); setMsg("Deleted; Save to apply, Revert to undo"); }
+function moveOut(i, d) {
+  collect();
+  const j = i + d;
+  if (j < 0 || j >= cfg.outputs.length) return;
+  [cfg.outputs[i], cfg.outputs[j]] = [cfg.outputs[j], cfg.outputs[i]];
+  drawOutCfg();
+}
+
+function setMsg(t, cls = "") { const m = $("#msg"); m.textContent = t; m.className = cls; }
+async function saveCfg() {
+  collect();
+  try {
+    await api("/api/config", {method: "POST", body: JSON.stringify(cfg)});
+    setMsg("Saved and applied", "ok");
+    refresh();
+  } catch (e) { setMsg(e.message, "err"); }
+}
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

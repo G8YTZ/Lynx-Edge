@@ -1,0 +1,9 @@
+# Holds stream keys and passphrases: never commit
+lynx_edge_config.json
+*.tmp
+
+# Runtime
+service.log*
+nssm.exe
+__pycache__/
+*.pyc

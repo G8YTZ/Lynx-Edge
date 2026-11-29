@@ -1,0 +1,47 @@
+{
+  "edge_label": "Lynx-Edge",
+  "http_host": "0.0.0.0",
+  "http_port": 8081,
+  "ffmpeg": "",
+  "input": {
+    "name": "Lynx-Tx SRT tap",
+    "source_label": "Lynx-Tx",
+    "mode": "listener",
+    "host": "0.0.0.0",
+    "port": 9000,
+    "latency_ms": 200,
+    "passphrase": "",
+    "streamid": ""
+  },
+  "outputs": [
+    {
+      "id": "batc",
+      "name": "BATC",
+      "enabled": false,
+      "type": "rtmp",
+      "url": "rtmp://rtmp.batc.org.uk/live/STREAMNAME-STREAMKEY",
+      "video": "h264_qsv",
+      "scale": "1080",
+      "video_bitrate_k": 4000,
+      "audio_bitrate_k": 128,
+      "gop": 50,
+      "extra_args": ""
+    },
+    {
+      "id": "edge",
+      "name": "SRT edge server",
+      "enabled": false,
+      "type": "srt",
+      "host": "edge.example.org",
+      "port": 9000,
+      "latency_ms": 500,
+      "passphrase": "",
+      "streamid": "",
+      "extra_args": "",
+      "video": "copy",
+      "scale": "source",
+      "video_bitrate_k": 2000,
+      "gop": 50
+    }
+  ]
+}

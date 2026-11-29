@@ -1,0 +1,97 @@
+# Lynx-Edge
+
+**One SRT feed in, as many streams out as you like.** Lynx-Edge takes the SRT tap from a [Lynx-Tx](https://github.com/G8YTZ/Lynx-DATV-Tx) transmitter and forwards it to BATC, to other edge servers, or to your own monitor, each on its own independent output. It has a live signal-flow dashboard and a web config portal, so you can see at a glance what's going where.
+
+Part of the Lynx family of amateur DATV tools by G8YTZ.
+
+```
+Lynx-Tx --SRT--> Lynx-Edge ingest --+--> RTMP  H.264 1080p --> BATC
+                                    +--> SRT   copy (as transmitted) --> edge server
+                                    +--> SRT   H.265 720p --> your Mac
+```
+
+## What it does
+
+- **Ingest:** Listens for the Lynx-Tx SRT tap (or calls it) and copies the stream untouched.
+- **Independent outputs:** Every output runs in its own process. If BATC drops, nothing else notices, and each output retries on its own.
+- **RTMP outputs:** H.264 on Intel Quick Sync (decode, scale and encode all on the GPU), software x264, or H.265 copy for Enhanced RTMP. AAC stereo sound, mixed down from 5.1 when needed.
+- **SRT outputs:** Copy (exactly as transmitted, including 5.1 sound), or re-encode to H.265 or H.264 at a lower resolution and bitrate. Sound is always passed through.
+- **Resolution:** 2160p, 1080p or 720p, down-scaling only.
+- **Follows the source:** When the transmitted format changes (AAC to AC-3, say), the outputs restart themselves to match.
+- **Dashboard:** A live diagram of every port and leg, coloured by state, with codec, resolution, sound format, bitrate and speed for each.
+- **Bitfocus Companion:** Start, stop and restart outputs from buttons.
+
+## Install on Windows
+
+You need a 64-bit Windows PC, ideally with Intel Quick Sync (an N95 or N100 mini PC is ideal).
+
+Open **PowerShell as Administrator** and run:
+
+```powershell
+irm https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/install.ps1 | iex
+```
+
+Or download the repository as a ZIP, unzip it and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+The installer:
+
+1. Copies Lynx-Edge to `C:\Lynx-Edge`.
+2. Finds Python 3.9 or later, or installs Python 3.12, then adds FastAPI and uvicorn.
+3. Finds an ffmpeg with SRT support, or downloads the gyan.dev full build to `C:\ffmpeg`.
+4. Installs NSSM and runs Lynx-Edge as the **Lynx-Edge** Windows service: starts at boot, restarts if it stops, logs to `C:\Lynx-Edge\service.log`.
+5. Opens the Windows Firewall for the web GUI (TCP 8081) and the SRT tap (UDP 9000) on private networks.
+6. Warns you if anything else is already using those ports.
+
+Run it again at any time to update. Your settings in `lynx_edge_config.json` are kept.
+
+Options: `-InstallDir`, `-GuiPort`, `-SrtPort`, and `-Uninstall` (removes the service and firewall rules, keeps your files).
+
+## Set it up
+
+1. Browse to `http://<edge-box>:8081` and open **Config**.
+2. **Input:** Leave it as Listener on port 9000 unless you need something else.
+3. **Outputs:** Add RTMP or SRT outputs, tick **Enabled**, then **Save and apply**.
+   - BATC: `rtmp://rtmp.batc.org.uk/live/<streamname>-<streamkey>` (both from your BATC dashboard).
+4. On the Lynx-Tx, set **SRT out** to call `<edge-box>:9000`.
+
+The diagram goes green, leg by leg, as each one comes up.
+
+## Watching an SRT output on a Mac
+
+Lynx-Edge's SRT outputs call out, so the player has to listen. VLC can't listen for SRT, and Homebrew's ffmpeg and mpv are built without it, so use the SRT tools to receive and mpv to play:
+
+```bash
+brew install srt mpv
+srt-live-transmit "srt://:9100?mode=listener" udp://127.0.0.1:59100 &
+mpv --profile=low-latency udp://127.0.0.1:59100
+```
+
+## Bitfocus Companion
+
+Generic HTTP module, POST requests:
+
+| Action | URL |
+|---|---|
+| Start an output | `http://<edge-box>:8081/api/output/<id>/start` |
+| Stop an output | `http://<edge-box>:8081/api/output/<id>/stop` |
+| Restart an output | `http://<edge-box>:8081/api/output/<id>/restart` |
+| Restart the ingest | `http://<edge-box>:8081/api/input/restart` |
+
+`<id>` is the ID you give each output in Config. Start and stop are remembered across reboots.
+
+## Good to know
+
+- **No login on the web GUI:** Keep port 8081 on your LAN or VPN.
+- **Stream keys stay local:** They live in `lynx_edge_config.json`, which is never part of the repository.
+- **Speed:** Each card shows ffmpeg's speed. It settles at 1.00x on a live feed; anything that stays below 1.0x means that output can't keep up.
+- **Copy outputs** remux the stream: picture and sound are untouched, but SI tables such as the EPG aren't carried.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
+
+73, Justin G8YTZ
