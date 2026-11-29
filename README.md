@@ -104,7 +104,7 @@ Every output is a full, separate stream, so the box and the line set how many yo
 - **Quick Sync** is the next. Each re-encoded output does its own decode and encode on the GPU. When it runs out, those outputs' speed falls below 1.0x and they drop packets. Copy outputs cost almost nothing.
 - **Memory** rarely runs out first: a 4K Quick Sync output uses roughly 400 MB, a copy output tens of MB.
 
-Watch each card's speed and bitrate as you add outputs.
+Watch each card's speed and bitrate as you add outputs. As a guide, an Intel N95 manages one 4K re-encode, or two or three re-encodes scaled to 1080p or below, plus any number of copy outputs. A player that buffers heavily (BATC's, for one) can hide an output running slightly slow; a low-latency player shows it as gaps.
 
 ## Good to know
 
