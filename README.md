@@ -72,7 +72,16 @@ The diagram goes green, leg by leg, as each one comes up. (The screenshots show 
 
 Add an SRT output in **Listener** mode on a port from 9100 to 9199 (the installer opens that range). Then point any SRT player at the edge box:
 
-- **VLC** on a Mac or PC: Open Network, `srt://<edge-box>:9100`
+- **VLC** on a Mac or PC: Open Network, `srt://<edge-box>:9100`. If it stutters, add `:srt-latency=1000 :network-caching=1500` under Show more options.
+- **mpv** on a Mac (Homebrew's mpv has no SRT, so receive with the SRT tools):
+
+  ```bash
+  brew install srt mpv
+  srt-live-transmit -q "srt://<edge-box>:9100?mode=caller" udp://127.0.0.1:59100 &
+  mpv --profile=low-latency --hwdec=videotoolbox udp://127.0.0.1:59100
+  ```
+
+  `--hwdec=videotoolbox` matters: without it mpv decodes H.265 in software and struggles above 720p.
 - **Apple TV:** Any player app that can call an SRT stream, with the same address.
 
 A listener output serves one viewer at a time, which is what it's for: monitoring. Set it to **Copy** for the full transmitted picture and 5.1 sound, or re-encode it to 720p for a lighter feed.
