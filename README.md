@@ -1,6 +1,6 @@
 # Lynx-Edge
 
-**One SRT feed in, as many streams out as you like.** Lynx-Edge takes the SRT tap from a [Lynx-Tx](https://github.com/G8YTZ/Lynx-DATV-Tx) transmitter and forwards it to BATC, to other edge servers, or to your own monitor, each on its own independent output. It has a live signal-flow dashboard and a web config portal, so you can see at a glance what's going where.
+**One SRT feed in, several independent streams out.** Lynx-Edge takes the SRT tap from a [Lynx-Tx](https://github.com/G8YTZ/Lynx-DATV-Tx) transmitter and forwards it to BATC, to other edge servers, or to your own monitor, each on its own independent output. It has a live signal-flow dashboard and a web config portal, so you can see at a glance what's going where.
 
 Part of the Lynx family of amateur DATV tools by G8YTZ.
 
@@ -94,6 +94,16 @@ Generic HTTP module, POST requests:
 | Restart the ingest | `http://<edge-box>:8081/api/input/restart` |
 
 `<id>` is the ID you give each output in Config. Start and stop are remembered across reboots.
+
+## Limits
+
+Every output is a full, separate stream, so the box and the line set how many you can run:
+
+- **Upload bandwidth** is usually the first limit. Each output sends its own copy: three 2 Mb/s outputs need 6 Mb/s. Go over and every output sharing the line suffers (SRT outputs glitch or reconnect, RTMP outputs get dropped by the server).
+- **Quick Sync** is the next. Each re-encoded output does its own decode and encode on the GPU. When it runs out, those outputs' speed falls below 1.0x and they drop packets. Copy outputs cost almost nothing.
+- **Memory** rarely runs out first: a 4K Quick Sync output uses roughly 400 MB, a copy output tens of MB.
+
+Watch each card's speed and bitrate as you add outputs.
 
 ## Good to know
 
