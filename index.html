@@ -15,6 +15,10 @@
   header h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: .5px; }
   header h1 span { font-weight: 400; opacity: .85; }
   nav { display: flex; gap: 4px; margin-left: auto; }
+  .upd { margin-left: auto; background: #fff; color: var(--red); border: 0; border-radius: 20px;
+         padding: 7px 16px; font-weight: 800; cursor: pointer; font-size: 14px; }
+  .upd + nav { margin-left: 8px; }
+  #foot a { color: var(--muted); }
   nav button { background: transparent; color: #fff; border: 0; padding: 8px 16px; border-radius: 20px; font-weight: 600; cursor: pointer; font-size: 14px; }
   nav button.on { background: #fff; color: var(--red); }
   main { max-width: 1200px; margin: 0 auto; padding: 24px; }
@@ -60,6 +64,7 @@
 <body>
 <header>
   <h1>Lynx-Edge <span id="edgeLabel"></span></h1>
+  <button id="updBtn" class="upd" style="display:none" onclick="doUpdate()"></button>
   <nav>
     <button data-tab="dash" class="on">Dashboard</button>
     <button data-tab="config">Config</button>
@@ -192,7 +197,9 @@ function drawDiagram(st) {
     s += box(620, y - 36, 220, 72, o.name, `ffmpeg ← udp 127.0.0.1:${o.fan_port}`,
              fmtMedia(o.media.out) || o.detail, c);
     s += wire(840, y, 900, y, c, o.bitrate ? fmtRate(o.bitrate) : "", o.state !== "live");
-    s += box(900, y - 36, 210, 72, o.type === "rtmp" ? "RTMP" : "SRT", o.target, o.state.toUpperCase(), c);
+    const st2 = (o.mode === "listener" && o.state === "waiting") ? "WAITING FOR VIEWER" : o.state.toUpperCase();
+    s += box(900, y - 36, 210, 72, o.type === "rtmp" ? "RTMP" : (o.mode === "listener" ? "SRT listener" : "SRT"),
+             o.target, st2, c);
   });
   if (!outs.length) s += `<text x="840" y="${midY}" fill="#9a9aa6" font-size="14" text-anchor="middle">No outputs configured</text>`;
   $("#diagram").innerHTML = s + "</svg>";
@@ -232,7 +239,8 @@ async function refresh() {
     drawDiagram(st);
     $("#cards").innerHTML = card(st.input, true) + st.outputs.map(o => card(o, false)).join("");
     for (const k of openLogs) loadLog(k);
-    $("#foot").textContent = `Lynx-Edge v${st.version} · G8YTZ · updated ${new Date().toLocaleTimeString("en-GB")}`;
+    if (!updating && Date.now() > msgUntil) $("#foot").innerHTML = `Lynx-Edge v${esc(st.version)} · G8YTZ · updated ${new Date().toLocaleTimeString("en-GB")}` +
+      ` · <a href="#" onclick="checkUpdate(true);return false">check for updates</a>`;
   } catch (e) {
     $("#foot").textContent = "Lost contact with Lynx-Edge: " + e.message;
   }
@@ -242,7 +250,8 @@ async function act(path) {
   try { await api(path, {method: "POST"}); } catch (e) { alertMsg(e.message); }
   setTimeout(refresh, 400);
 }
-function alertMsg(m) { $("#foot").textContent = m; }
+let msgUntil = 0;
+function alertMsg(m) { $("#foot").textContent = m; msgUntil = Date.now() + 8000; }
 
 function toggleLog(k) { openLogs.has(k) ? openLogs.delete(k) : openLogs.add(k); refresh(); }
 async function loadLog(k) {
@@ -263,7 +272,9 @@ const OUT_FIELDS = {
          ["scale","Output resolution (16:9)","select:source=Same as source|2160=2160p UHD|1080=1080p|720=720p"],
          ["video_bitrate_k","Video kb/s","number"],["audio_bitrate_k","AAC kb/s","number"],["gop","GOP frames","number"],
          ["extra_args","Extra ffmpeg args","wide"]],
-  srt:  [["name","Name"],["id","ID (used by Companion URLs)"],["host","Destination host"],["port","Port","number"],
+  srt:  [["name","Name"],["id","ID (used by Companion URLs)"],
+         ["mode","Mode","select:caller=Caller (Lynx-Edge dials out)|listener=Listener (viewer dials in)"],
+         ["host","Destination host (caller)"],["port","Port","number"],
          ["latency_ms","Latency ms","number"],["passphrase","Passphrase (10 to 79 chars)","password"],
          ["streamid","Stream ID"],
          ["video","Video","select:copy=Copy (as transmitted)|hevc_qsv=H.265 Quick Sync (N95 GPU)|h264_qsv=H.264 Quick Sync (N95 GPU)|libx264=H.264 software"],
@@ -309,7 +320,7 @@ function drawOutCfg() {
       <p class="hint" id="note-${i}"></p></div>`;
   }).join("");
   cfg.outputs.forEach((o, i) => applyGrey(i));
-  document.querySelectorAll('#outCfg select[data-f="video"], #outCfg select[data-f="scale"]')
+  document.querySelectorAll('#outCfg select[data-f="video"], #outCfg select[data-f="scale"], #outCfg select[data-f="mode"]')
     .forEach(el => el.addEventListener("change", () => applyGrey(+el.dataset.o)));
 }
 
@@ -321,10 +332,15 @@ function applyGrey(i) {
   const autoCopy = type === "srt" && video.value === "hevc_qsv" && scale && scale.value === "source";
   if (scale) scale.disabled = copy;
   ["video_bitrate_k", "gop"].forEach(f => { const el = q(f); if (el) el.disabled = copy || autoCopy; });
+  const mode = q("mode"), host = q("host");
+  const listen = mode && mode.value === "listener";
+  if (host) host.disabled = listen;
   const note = document.getElementById("note-" + i);
-  note.textContent = copy ? "Copy: the stream goes out exactly as transmitted, so resolution, bitrate and GOP don't apply."
+  const ip = location.hostname, port = (q("port") || {}).value;
+  const listenNote = listen ? ` Listener: viewers open srt://${ip}:${port} (one viewer at a time).` : "";
+  note.textContent = (copy ? "Copy: the stream goes out exactly as transmitted, so resolution, bitrate and GOP don't apply."
     : autoCopy ? "Same as source in H.265: no point re-encoding, so this output copies the stream as transmitted."
-    : "";
+    : "") + listenNote;
 }
 
 function collect() {
@@ -344,7 +360,7 @@ function addOut(type) {
     ? {id: `rtmp${n}`, name: `RTMP ${n}`, enabled: false, type, url: "rtmp://", video: "h264_qsv", scale: "1080",
        video_bitrate_k: 4000, audio_bitrate_k: 128, gop: 50, extra_args: ""}
     : {id: `srt${n}`, name: `SRT ${n}`, enabled: false, type, host: "", port: 9000, latency_ms: 500,
-       passphrase: "", streamid: "", video: "copy", scale: "source", video_bitrate_k: 2000, gop: 50,
+       passphrase: "", streamid: "", mode: "caller", video: "copy", scale: "source", video_bitrate_k: 2000, gop: 50,
        extra_args: ""});
   drawOutCfg();
 }
@@ -367,8 +383,41 @@ async function saveCfg() {
   } catch (e) { setMsg(e.message, "err"); }
 }
 
+/* ---------- updates ---------- */
+let updInfo = null, updating = false;
+async function checkUpdate(force) {
+  try {
+    updInfo = await api("/api/update" + (force ? "?force=true" : ""));
+    const b = $("#updBtn");
+    if (updInfo.available) { b.textContent = `Update to v${updInfo.latest}`; b.style.display = ""; }
+    else b.style.display = "none";
+    if (force) alertMsg(updInfo.error ? "Couldn't reach GitHub: " + updInfo.error
+      : updInfo.available ? `v${updInfo.latest} is available` : `You're on the latest version (v${updInfo.current})`);
+  } catch (e) {}
+}
+async function doUpdate() {
+  if (updating || !updInfo) return;
+  updating = true;
+  const b = $("#updBtn");
+  b.textContent = "Updating...";
+  try {
+    const r = await api("/api/update", {method: "POST"});
+    b.textContent = `Restarting as v${r.to}...`;
+    const t0 = Date.now();
+    const wait = setInterval(async () => {
+      try {
+        const st = await api("/api/status");
+        if (st.version === r.to) { clearInterval(wait); location.reload(); }
+      } catch (e) {}
+      if (Date.now() - t0 > 60000) { clearInterval(wait); b.textContent = "Restart taking long: check the service"; }
+    }, 1500);
+  } catch (e) { b.textContent = "Update failed"; alertMsg(e.message); updating = false; }
+}
+
 refresh();
 setInterval(refresh, 2000);
+checkUpdate(false);
+setInterval(() => checkUpdate(false), 3600000);
 </script>
 </body>
 </html>

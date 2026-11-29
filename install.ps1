@@ -277,12 +277,14 @@ N $nssm start $ServiceName | Out-Null
 
 # ------------------------------------------------------------------ firewall
 Step "Windows Firewall"
-Get-NetFirewallRule -DisplayName "Lynx-Edge GUI", "Lynx-Edge SRT tap" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+Get-NetFirewallRule -DisplayName "Lynx-Edge GUI", "Lynx-Edge SRT tap", "Lynx-Edge SRT listeners" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName "Lynx-Edge GUI" -Direction Inbound -Protocol TCP -LocalPort $GuiPort `
     -Profile Private, Domain -Action Allow | Out-Null
 New-NetFirewallRule -DisplayName "Lynx-Edge SRT tap" -Direction Inbound -Protocol UDP -LocalPort $SrtPort `
     -Profile Private, Domain -Action Allow | Out-Null
-Ok "Allowed TCP $GuiPort and UDP $SrtPort on private and domain networks"
+New-NetFirewallRule -DisplayName "Lynx-Edge SRT listeners" -Direction Inbound -Protocol UDP -LocalPort "9100-9199" `
+    -Profile Private, Domain -Action Allow | Out-Null
+Ok "Allowed TCP $GuiPort, UDP $SrtPort and UDP 9100-9199 (SRT listener outputs) on private and domain networks"
 $public = Get-NetConnectionProfile | Where-Object NetworkCategory -eq "Public"
 if ($public) {
     Warn ("Network '{0}' is classed as Public, where these rules don't apply. To change it:" -f $public[0].InterfaceAlias)

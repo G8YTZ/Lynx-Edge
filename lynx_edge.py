@@ -16,7 +16,10 @@ import shutil
 import subprocess
 import threading
 import time
+import io
 import urllib.parse
+import urllib.request
+import zipfile
 from collections import deque
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -25,12 +28,16 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.5.0"
+VERSION = "0.7.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
 FANOUT_BASE_PORT = 10001
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+UPDATE_VERSION_URL = "https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/lynx_edge.py"
+UPDATE_ZIP_URL = "https://github.com/G8YTZ/Lynx-Edge/archive/refs/heads/main.zip"
+UPDATE_FILES = ["lynx_edge.py", "index.html", "lynx_edge_config.example.json",
+                "README.md", "install.ps1", "start_lynx_edge.bat"]
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 lock = threading.RLock()
@@ -85,7 +92,9 @@ def validate(data: dict) -> None:
             if str(o.get("scale", "source")) not in ("source", "2160", "1080", "720"):
                 raise ValueError(f"{o.get('name', oid)}: resolution must be source, 2160, 1080 or 720")
         elif o.get("type") == "srt":
-            if o.get("enabled") and not o.get("host"):
+            if o.get("mode", "caller") not in ("caller", "listener"):
+                raise ValueError(f"{o.get('name', oid)}: mode must be caller or listener")
+            if o.get("mode", "caller") == "caller" and o.get("enabled") and not o.get("host"):
                 raise ValueError(f"{o.get('name', oid)}: SRT host is empty")
             int(o.get("port", 0))
             _check_passphrase(o.get("passphrase", ""), o.get("name", oid))
@@ -95,6 +104,19 @@ def validate(data: dict) -> None:
                 raise ValueError(f"{o.get('name', oid)}: resolution must be source, 2160, 1080 or 720")
         else:
             raise ValueError(f"{o.get('name', oid)}: type must be rtmp or srt")
+    check_listen_ports(data)
+
+
+def check_listen_ports(data: dict) -> None:
+    used = {int(data["input"].get("port", 0)): data["input"].get("name") or "the input"}
+    for o in data.get("outputs", []):
+        if o.get("type") == "srt" and o.get("mode") == "listener" and o.get("enabled"):
+            port = int(o.get("port", 0))
+            if port in used:
+                raise ValueError(f"{o.get('name')}: port {port} is already used by {used[port]}")
+            if FANOUT_BASE_PORT <= port < FANOUT_BASE_PORT + 100:
+                raise ValueError(f"{o.get('name')}: ports {FANOUT_BASE_PORT}-{FANOUT_BASE_PORT + 99} are used internally")
+            used[port] = o.get("name")
 
 
 def ffmpeg_bin() -> str:
@@ -203,7 +225,9 @@ def output_cmd(oid: str) -> list:
     if o["type"] == "rtmp":
         cmd += ["-f", "flv", o["url"]]
     else:
-        cmd += ["-f", "mpegts", srt_url(o["host"], o["port"], "caller",
+        listen = o.get("mode", "caller") == "listener"
+        cmd += ["-f", "mpegts", srt_url("0.0.0.0" if listen else o["host"], o["port"],
+                                        "listener" if listen else "caller",
                                         o.get("latency_ms", 500),
                                         o.get("passphrase", ""), o.get("streamid", ""))]
     return cmd
@@ -446,6 +470,77 @@ def set_enabled(oid: str, enabled: bool) -> None:
         save_config(cfg)
 
 
+# ---------------------------------------------------------------- self-update
+
+_update_cache = {"checked": 0.0, "latest": None, "error": None}
+
+
+def _vtuple(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v or "0"))
+
+
+def _fetch(url: str, timeout: int = 15) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": f"Lynx-Edge/{VERSION}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def check_update(force: bool = False) -> dict:
+    now = time.time()
+    if force or now - _update_cache["checked"] > 600:
+        try:
+            src = _fetch(cfg.get("update_version_url", UPDATE_VERSION_URL)).decode("utf-8", "replace")
+            m = re.search(r'^VERSION = "([^"]+)"', src, re.M)
+            _update_cache.update(latest=m.group(1) if m else None, error=None if m else "no version found")
+        except Exception as e:
+            _update_cache.update(error=str(e))
+        _update_cache["checked"] = now
+    latest = _update_cache["latest"]
+    return {"current": VERSION, "latest": latest, "error": _update_cache["error"],
+            "available": bool(latest) and _vtuple(latest) > _vtuple(VERSION)}
+
+
+def apply_update() -> str:
+    data = _fetch(cfg.get("update_zip_url", UPDATE_ZIP_URL), timeout=60)
+    z = zipfile.ZipFile(io.BytesIO(data))
+    root = z.namelist()[0].split("/")[0]
+    new = {}
+    for name in UPDATE_FILES:
+        try:
+            new[name] = z.read(f"{root}/{name}")
+        except KeyError:
+            pass
+    if "lynx_edge.py" not in new or "index.html" not in new:
+        raise ValueError("download doesn't contain Lynx-Edge")
+    code = new["lynx_edge.py"].decode("utf-8")
+    compile(code, "lynx_edge.py", "exec")          # refuse anything that won't even compile
+    m = re.search(r'^VERSION = "([^"]+)"', code, re.M)
+    new_version = m.group(1) if m else "?"
+    backup = BASE / "backup" / f"v{VERSION}"
+    backup.mkdir(parents=True, exist_ok=True)
+    for name, content in new.items():
+        target = BASE / name
+        if target.exists():
+            shutil.copy2(target, backup / name)
+        tmp = target.with_suffix(target.suffix + ".new")
+        tmp.write_bytes(content)
+        os.replace(tmp, target)
+    return new_version
+
+
+def restart_self(delay: float = 1.5) -> None:
+    """Stop everything and exit: the service manager (NSSM or systemd) starts us again."""
+    def _go():
+        time.sleep(delay)
+        for p in list(outputs.values()):
+            p.want = False
+            p._kill()
+        ingest.want = False
+        ingest._kill()
+        os._exit(75)
+    threading.Thread(target=_go, daemon=True).start()
+
+
 # ---------------------------------------------------------------- web
 
 @asynccontextmanager
@@ -480,11 +575,13 @@ def api_status():
                       fan_port=fan_port(o["id"]),
                       detail=(f"RTMP {o.get('video')} {o.get('video_bitrate_k', '')}k"
                               if o["type"] == "rtmp" else
-                              (f"SRT caller, copy, {o.get('latency_ms', 500)} ms"
+                              (f"SRT {o.get('mode', 'caller')}, copy, {o.get('latency_ms', 500)} ms"
                                if effective_video(o) == "copy" else
-                               f"SRT {o.get('video')} {o.get('video_bitrate_k', '')}k")),
+                               f"SRT {o.get('mode', 'caller')}, {o.get('video')} {o.get('video_bitrate_k', '')}k")),
+                      mode=o.get("mode", "caller"),
                       target=redact(o["url"]) if o["type"] == "rtmp"
-                      else f"{o['host']}:{o['port']}")
+                      else (f"listening on :{o['port']}" if o.get("mode") == "listener"
+                            else f"{o['host']}:{o['port']}"))
             outs.append(st)
         i = cfg["input"]
         inp = ingest.status()
@@ -536,6 +633,21 @@ def api_output(oid: str, action: str):
     else:
         raise HTTPException(400, "action must be start, stop or restart")
     return {"ok": True}
+
+
+@app.get("/api/update")
+def api_update_check(force: bool = False):
+    return check_update(force)
+
+
+@app.post("/api/update")
+def api_update_apply():
+    try:
+        new_version = apply_update()
+    except Exception as e:
+        raise HTTPException(502, f"update failed, nothing changed: {e}")
+    restart_self()
+    return {"ok": True, "from": VERSION, "to": new_version}
 
 
 @app.get("/api/log/{key}")
