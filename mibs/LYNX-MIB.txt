@@ -1,0 +1,693 @@
+LYNX-MIB DEFINITIONS ::= BEGIN
+
+-- Lynx DATV: transmitter (Lynx-Tx), media player (Lynx Deck) and, later,
+-- receiver (Lynx-Rx) status, for a repeater's monitoring (Home Assistant and
+-- the like). One MIB for the family: the same file in each repository.
+--
+-- On Net-SNMP's experimental branch (netSnmpExperimental,
+-- .1.3.6.1.4.1.8072.9999) until the repeater group has its own Private
+-- Enterprise Number from IANA; then only the line "lynx ::= { ... }" and BASE
+-- in the agents (Lynx-Tx's tools/lynx-snmp-agent.py, Lynx Deck's
+-- tools/lynx-deck-snmp-agent.py) change. (Before 20 Nov 2026 this said
+-- netSnmpPlaypen, .8072.9999.9999, which is not where the agents answer.)
+
+IMPORTS
+    MODULE-IDENTITY, OBJECT-TYPE, Integer32, Gauge32, Counter32
+        FROM SNMPv2-SMI
+    DisplayString, TruthValue, TEXTUAL-CONVENTION
+        FROM SNMPv2-TC
+    MODULE-COMPLIANCE, OBJECT-GROUP
+        FROM SNMPv2-CONF
+    netSnmpExperimental
+        FROM NET-SNMP-MIB;
+
+lynx MODULE-IDENTITY
+    LAST-UPDATED "202611302330Z"
+    ORGANIZATION "Lynx DATV"
+    CONTACT-INFO "Justin Cockett, G8YTZ"
+    DESCRIPTION  "Status of the Lynx DATV transmitter, media player, edge box and receiver."
+    REVISION     "202611302330Z"
+    DESCRIPTION  "Lynx-Edge, the stream fan-out box (lynxEdge): input, totals
+                  and a table of outputs."
+    REVISION     "202611251300Z"
+    DESCRIPTION  "PA control and Automatic Drive Control: PA relays, forward
+                  power, drive state, drive, power lock, PA fault (19 to 24)."
+    REVISION     "202611201600Z"
+    DESCRIPTION  "Lynx Deck, the media player and scheduler (lynxDeck, 1 to 20);
+                  lynx placed under netSnmpExperimental, where the agents
+                  have always answered."
+    REVISION     "202610231400Z"
+    DESCRIPTION  "The ROCK's own health: fan, uptime, load, free space (15 to 18)."
+    REVISION     "202610192000Z"
+    DESCRIPTION  "First version: Lynx-Tx."
+    ::= { netSnmpExperimental 1 }
+
+lynxTx      OBJECT IDENTIFIER ::= { lynx 1 }
+lynxRx      OBJECT IDENTIFIER ::= { lynx 2 }     -- reserved for Lynx-Rx
+lynxDeck    OBJECT IDENTIFIER ::= { lynx 3 }
+lynxEdge    OBJECT IDENTIFIER ::= { lynx 4 }
+lynxConformance OBJECT IDENTIFIER ::= { lynx 9 }
+
+lynxTxState OBJECT-TYPE
+    SYNTAX      INTEGER { idle(1), onAir(2), mutedBySdr(3), fault(4), lockout(5) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "idle: off air. onAir: transmitting. mutedBySdr: Lynx-Tx is on air
+        but the SDR has turned its transmitter off by itself because its
+        IQ stopped arriving (TX Off then TX On restores it). fault: the
+        transmit chain stopped by itself, or Lynx-Tx is not answering.
+        lockout: auto-recover restarted the transmitter too often (3 times
+        in 60 minutes by default) and has given up until TX On is pressed."
+    ::= { lynxTx 1 }
+
+lynxSdrReachable OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Lynx-Tx can reach the chosen SDR."
+    ::= { lynxTx 2 }
+
+lynxRefState OBJECT-TYPE
+    SYNTAX      INTEGER { locked(1), acquire(2), holdover(3), absent(4), unknown(5) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The SDR's 10 MHz reference. holdover: the reference is lost and the
+        SDR runs on its own oscillator (still on air, slightly off
+        frequency). unknown: the SDR cannot say (DL1JM's firmware)."
+    ::= { lynxTx 3 }
+
+lynxMixerRunning OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The vision mixer and encoder process is running."
+    ::= { lynxTx 4 }
+
+lynxHdmiSignal OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "An HDMI signal is present on the ROCK's HDMI input."
+    ::= { lynxTx 5 }
+
+lynxTxFrequency OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kHz"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Transmit frequency."
+    ::= { lynxTx 6 }
+
+lynxTxPower OBJECT-TYPE
+    SYNTAX      Integer32
+    UNITS       "hundredths of a dB"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The SDR's output setting, e.g. -2000 = -20.00 dB."
+    ::= { lynxTx 7 }
+
+lynxMode OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "DVB-S2 or ATSC 3.0."
+    ::= { lynxTx 8 }
+
+lynxSdrMutes OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Times the SDR has muted itself since Lynx-Tx started."
+    ::= { lynxTx 9 }
+
+lynxMemAnonMB OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "MB"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Real memory held by Lynx-Tx (not the file cache)."
+    ::= { lynxTx 10 }
+
+lynxCmaFreeMB OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "MB"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Free contiguous memory for 4K buffers (may be lent to the cache)."
+    ::= { lynxTx 11 }
+
+lynxCpuTemp OBJECT-TYPE
+    SYNTAX      Integer32
+    UNITS       "tenths of a degree C"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The ROCK's SoC temperature (the soc-thermal sensor), held
+        at about 40 C by the fan control (lynx-fan)."
+    ::= { lynxTx 12 }
+
+lynxCameraState OBJECT-TYPE
+    SYNTAX      INTEGER { live(1), bars(2), unstable(3), unknown(4) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The mixer's Camera input. bars: no usable HDMI signal, colour bars
+        shown instead. unstable: the signal keeps dropping; check the lead
+        or restart the source."
+    ::= { lynxTx 13 }
+
+lynxAutoRecoveries OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Times auto-recover has restarted the transmitter since Lynx-Tx started."
+    ::= { lynxTx 14 }
+
+lynxFanPercent OBJECT-TYPE
+    SYNTAX      Gauge32 (0..100)
+    UNITS       "percent"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The ROCK's fan speed as set by lynx-fan: 0 off, 50 its slowest
+        reliable speed, 100 full. Full speed with a normal temperature
+        means the fan control has stopped."
+    ::= { lynxTx 15 }
+
+lynxUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Seconds since the ROCK started. A drop means it restarted."
+    ::= { lynxTx 16 }
+
+lynxCpuLoad OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "percent"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The ROCK's one-minute load average as a share of all its cores.
+        About 20 on air at 4K; a sustained 80 or more leaves no headroom."
+    ::= { lynxTx 17 }
+
+lynxDiskFreeMB OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "MB"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Free space on the ROCK's system drive, where media and logs live.
+        A full drive stops everything."
+    ::= { lynxTx 18 }
+
+lynxPaRelays OBJECT-TYPE
+    SYNTAX      INTEGER { on(1), off(2), notAnswering(3), notConfigured(4), partlyOn(5) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The PA's DC relays on the Modbus relay board, as Lynx-Tx last read
+        them (every 10 s). on: every relay on. notAnswering: the Modbus
+        gateway did not answer. partlyOn: some on, some off, which should
+        only last a moment while Lynx-Tx sequences them."
+    ::= { lynxTx 19 }
+
+lynxFwdPower OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "tenths of a watt"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The PA's forward power (405 = 40.5 W), read every 2 s from the
+        Modbus board. 0 when not configured or not read in the last 10 s."
+    ::= { lynxTx 20 }
+
+lynxDriveState OBJECT-TYPE
+    SYNTAX      INTEGER { off(1), standby(2), settling(3), tracking(4), onTarget(5),
+                          atMaximum(6), atMinimum(7), held(8) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Automatic Drive Control. standby: enabled, not on air. atMaximum:
+        the PA cannot reach the target at the maximum drive (it is getting
+        tired, or the slider is too low). atMinimum: over target even at
+        the least drive. held: the loop has stopped trimming because of a
+        sudden fall in power, a lost reading or poor return loss, and needs
+        a person (Resume on the page, or the next key-up)."
+    ::= { lynxTx 21 }
+
+lynxDrive OBJECT-TYPE
+    SYNTAX      Integer32
+    UNITS       "hundredths of a dB"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The SDR's drive now (-1250 = -12.50 dB): where Automatic Drive
+        Control has it on air, otherwise the power setting. A slow rise
+        over months, at the same forward power, is the PA losing gain."
+    ::= { lynxTx 22 }
+
+lynxPowerLock OBJECT-TYPE
+    SYNTAX      INTEGER { locked(1), unlocked(2) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The padlock on the power slider."
+    ::= { lynxTx 23 }
+
+lynxPaFault OBJECT-TYPE
+    SYNTAX      INTEGER { none(1), fault(2) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "fault: Lynx-Tx refused TX On or shut the PA down: the relays did not
+        confirm, or the forward power after key-up was under the minimum or
+        could not be read. Cleared by the next successful key-up."
+    ::= { lynxTx 24 }
+
+lynxDeckState OBJECT-TYPE
+    SYNTAX      INTEGER { playing(1), stopped(2), playerFault(3), notAnswering(4) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "playing: a clip is playing (a still on hold counts as playing until it
+        holds). stopped: holding a frame or stopped. playerFault: the player has
+        stalled or is restarting (see lynxDeckPlayerState). notAnswering: the
+        Deck's software is not answering."
+    ::= { lynxDeck 1 }
+
+lynxDeckPlayerState OBJECT-TYPE
+    SYNTAX      INTEGER { ok(1), stalled(2), restarting(3), unknown(4) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The player (mpv) as the Deck's watchdog sees it."
+    ::= { lynxDeck 2 }
+
+lynxDeckClipName OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The clip on the Deck's output now."
+    ::= { lynxDeck 3 }
+
+lynxDeckClipIndex OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Its number in the clip list (file-name order)."
+    ::= { lynxDeck 4 }
+
+lynxDeckClipCount OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Clips in the media folder. Zero: nothing to play."
+    ::= { lynxDeck 5 }
+
+lynxDeckDecoderDrops OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Frames the decoder dropped since the player started. Should stay at zero."
+    ::= { lynxDeck 6 }
+
+lynxDeckLateFrames OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Frames shown late since the player started. Should stay at zero."
+    ::= { lynxDeck 7 }
+
+lynxDeckPlayerRestarts OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Times the watchdog has restarted the player since the Deck started."
+    ::= { lynxDeck 8 }
+
+lynxDeckTimeSynced OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The Pi's clock is synchronised by NTP. The clock, the pips and the
+        schedule all depend on it."
+    ::= { lynxDeck 9 }
+
+lynxDeckScheduleEntries OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Schedule entries switched on."
+    ::= { lynxDeck 10 }
+
+lynxDeckScheduleOnAir OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "What the schedule says is on air now (guide title, or clip)."
+    ::= { lynxDeck 11 }
+
+lynxDeckScheduleCuts OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Scheduled cuts made since the Deck started."
+    ::= { lynxDeck 12 }
+
+lynxDeckScheduleMisses OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Scheduled cuts that could not be made (clip missing, player
+        refused) since the Deck started. Any rise is worth an alarm."
+    ::= { lynxDeck 13 }
+
+lynxDeckHdmiConnected OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Something (the ATEM, a monitor) is connected to the Deck's HDMI output."
+    ::= { lynxDeck 14 }
+
+lynxDeckCpuTemp OBJECT-TYPE
+    SYNTAX      Integer32
+    UNITS       "0.1 degrees Celsius"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The Pi's processor temperature, in tenths of a degree."
+    ::= { lynxDeck 15 }
+
+lynxDeckUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Seconds since the Pi started. A drop means it restarted."
+    ::= { lynxDeck 16 }
+
+lynxDeckCpuLoad OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "percent"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The Pi's one-minute load average as a share of all its cores."
+    ::= { lynxDeck 17 }
+
+lynxDeckDiskFreeMB OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "MB"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Free space where the media lives. A full card stops uploads and logs."
+    ::= { lynxDeck 18 }
+
+lynxDeckVersion OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The Deck's software version."
+    ::= { lynxDeck 19 }
+
+lynxDeckClockOffset OBJECT-TYPE
+    SYNTAX      Integer32
+    UNITS       "milliseconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "How far ahead the clock and schedule run, to allow for the delay to
+        air (the Clock ahead by setting)."
+    ::= { lynxDeck 20 }
+
+-- Lynx-Edge: the stream fan-out box. Its agent is built into Lynx-Edge
+-- itself (lynx_edge_snmp.py), on UDP 161 by default.
+
+LynxEdgeState ::= TEXTUAL-CONVENTION
+    STATUS      current
+    DESCRIPTION
+        "live: data flowing. waiting: running, no data yet (no input, or a
+        listener with nobody connected). retrying: stopped by itself and
+        about to try again. stopped: switched off."
+    SYNTAX      INTEGER { live(1), waiting(2), retrying(3), stopped(4) }
+
+lynxEdgeInputState OBJECT-TYPE
+    SYNTAX      LynxEdgeState
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The SRT input from Lynx-Tx."
+    ::= { lynxEdge 1 }
+
+lynxEdgeInputRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The input's measured bit rate."
+    ::= { lynxEdge 2 }
+
+lynxEdgeInputRestarts OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Times the input has stopped by itself and restarted."
+    ::= { lynxEdge 3 }
+
+lynxEdgeInputUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Seconds since the input last started."
+    ::= { lynxEdge 4 }
+
+lynxEdgeOutputs OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Outputs configured, enabled or not."
+    ::= { lynxEdge 5 }
+
+lynxEdgeOutputsLive OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Outputs with data flowing."
+    ::= { lynxEdge 6 }
+
+lynxEdgeOutputRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Total bit rate sent by all live outputs."
+    ::= { lynxEdge 7 }
+
+lynxEdgeUplinkBudget OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The uplink budget set in Config, 0 when off."
+    ::= { lynxEdge 8 }
+
+lynxEdgeVersion OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Lynx-Edge's software version."
+    ::= { lynxEdge 9 }
+
+lynxEdgeUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Seconds since Lynx-Edge started."
+    ::= { lynxEdge 10 }
+
+lynxEdgeDiskFreeMB OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "megabytes"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Free space on the drive Lynx-Edge is installed on."
+    ::= { lynxEdge 11 }
+
+lynxEdgeOutputsDown OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Enabled outputs that are not live: the one to alarm on (0 is
+        healthy). A listener output nobody is watching counts here too."
+    ::= { lynxEdge 12 }
+
+lynxEdgeOutputTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF LynxEdgeOutputEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION
+        "One row per output, in the order Config lists them (so the index
+        changes if outputs are added, removed or reordered)."
+    ::= { lynxEdge 20 }
+
+lynxEdgeOutputEntry OBJECT-TYPE
+    SYNTAX      LynxEdgeOutputEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "An output."
+    INDEX       { lynxEdgeOutIndex }
+    ::= { lynxEdgeOutputTable 1 }
+
+LynxEdgeOutputEntry ::= SEQUENCE {
+    lynxEdgeOutIndex     Integer32,
+    lynxEdgeOutName      DisplayString,
+    lynxEdgeOutId        DisplayString,
+    lynxEdgeOutType      DisplayString,
+    lynxEdgeOutState     LynxEdgeState,
+    lynxEdgeOutRate      Gauge32,
+    lynxEdgeOutRestarts  Counter32,
+    lynxEdgeOutUptime    Gauge32,
+    lynxEdgeOutEnabled   TruthValue
+}
+
+lynxEdgeOutIndex OBJECT-TYPE
+    SYNTAX      Integer32 (1..255)
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The output's position in Config, from 1."
+    ::= { lynxEdgeOutputEntry 1 }
+
+lynxEdgeOutName OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The output's name, as on the dashboard."
+    ::= { lynxEdgeOutputEntry 2 }
+
+lynxEdgeOutId OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The output's id (as in the API, for Companion)."
+    ::= { lynxEdgeOutputEntry 3 }
+
+lynxEdgeOutType OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "rtmp or srt."
+    ::= { lynxEdgeOutputEntry 4 }
+
+lynxEdgeOutState OBJECT-TYPE
+    SYNTAX      LynxEdgeState
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The output's state."
+    ::= { lynxEdgeOutputEntry 5 }
+
+lynxEdgeOutRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The output's bit rate while live, else 0."
+    ::= { lynxEdgeOutputEntry 6 }
+
+lynxEdgeOutRestarts OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Times the output has stopped by itself and restarted."
+    ::= { lynxEdgeOutputEntry 7 }
+
+lynxEdgeOutUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Seconds since the output last started."
+    ::= { lynxEdgeOutputEntry 8 }
+
+lynxEdgeOutEnabled OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Whether the output is switched on in Config."
+    ::= { lynxEdgeOutputEntry 9 }
+
+lynxTxGroup OBJECT-GROUP
+    OBJECTS { lynxTxState, lynxSdrReachable, lynxRefState, lynxMixerRunning,
+              lynxHdmiSignal, lynxTxFrequency, lynxTxPower, lynxMode,
+              lynxSdrMutes, lynxMemAnonMB, lynxCmaFreeMB, lynxCpuTemp,
+              lynxCameraState, lynxAutoRecoveries, lynxFanPercent,
+              lynxUptime, lynxCpuLoad, lynxDiskFreeMB,
+              lynxPaRelays, lynxFwdPower, lynxDriveState, lynxDrive,
+              lynxPowerLock, lynxPaFault }
+    STATUS      current
+    DESCRIPTION "Lynx-Tx status."
+    ::= { lynxConformance 1 }
+
+lynxDeckGroup OBJECT-GROUP
+    OBJECTS { lynxDeckState, lynxDeckPlayerState, lynxDeckClipName, lynxDeckClipIndex,
+              lynxDeckClipCount, lynxDeckDecoderDrops, lynxDeckLateFrames,
+              lynxDeckPlayerRestarts, lynxDeckTimeSynced, lynxDeckScheduleEntries,
+              lynxDeckScheduleOnAir, lynxDeckScheduleCuts, lynxDeckScheduleMisses,
+              lynxDeckHdmiConnected, lynxDeckCpuTemp, lynxDeckUptime, lynxDeckCpuLoad,
+              lynxDeckDiskFreeMB, lynxDeckVersion, lynxDeckClockOffset }
+    STATUS      current
+    DESCRIPTION "Lynx Deck status."
+    ::= { lynxConformance 3 }
+
+lynxEdgeGroup OBJECT-GROUP
+    OBJECTS { lynxEdgeInputState, lynxEdgeInputRate, lynxEdgeInputRestarts,
+              lynxEdgeInputUptime, lynxEdgeOutputs, lynxEdgeOutputsLive,
+              lynxEdgeOutputRate, lynxEdgeUplinkBudget, lynxEdgeVersion,
+              lynxEdgeUptime, lynxEdgeDiskFreeMB, lynxEdgeOutputsDown,
+              lynxEdgeOutIndex, lynxEdgeOutName, lynxEdgeOutId, lynxEdgeOutType,
+              lynxEdgeOutState, lynxEdgeOutRate, lynxEdgeOutRestarts,
+              lynxEdgeOutUptime, lynxEdgeOutEnabled }
+    STATUS      current
+    DESCRIPTION "Lynx-Edge status."
+    ::= { lynxConformance 5 }
+
+lynxCompliance MODULE-COMPLIANCE
+    STATUS      current
+    DESCRIPTION "A Lynx-Tx."
+    MODULE
+        MANDATORY-GROUPS { lynxTxGroup }
+    ::= { lynxConformance 2 }
+
+lynxDeckCompliance MODULE-COMPLIANCE
+    STATUS      current
+    DESCRIPTION "A Lynx Deck."
+    MODULE
+        MANDATORY-GROUPS { lynxDeckGroup }
+    ::= { lynxConformance 4 }
+
+lynxEdgeCompliance MODULE-COMPLIANCE
+    STATUS      current
+    DESCRIPTION "A Lynx-Edge."
+    MODULE
+        MANDATORY-GROUPS { lynxEdgeGroup }
+    ::= { lynxConformance 6 }
+
+END

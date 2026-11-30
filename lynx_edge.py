@@ -7,6 +7,7 @@ Lynx-Edge: receives the Lynx-Tx SRT tap and fans it out to independent outputs.
 
 Each output runs in its own ffmpeg process with automatic restart, so one failing
 destination never disturbs the others. Web GUI and API on http_port (default 8081; VLC has 8080).
+A read-only SNMP agent is built in (off by default): lynxEdge in mibs/LYNX-MIB.txt.
 """
 import json
 import os
@@ -29,7 +30,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -44,6 +45,7 @@ ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 lock = threading.RLock()
 cfg: dict = {}
+STARTED = time.time()
 
 
 # ---------------------------------------------------------------- config
@@ -106,6 +108,13 @@ def validate(data: dict) -> None:
                 raise ValueError(f"{o.get('name', oid)}: resolution must be source, 2160, 1080 or 720")
         else:
             raise ValueError(f"{o.get('name', oid)}: type must be rtmp or srt")
+    sn = data.get("snmp") or {}
+    if sn:
+        if not 1 <= int(sn.get("port", 161)) <= 65535:
+            raise ValueError("SNMP port must be 1 to 65535")
+        com = str(sn.get("community", "public"))
+        if not com or not com.isascii() or len(com) > 64:
+            raise ValueError("SNMP community must be 1 to 64 plain characters")
     check_listen_ports(data)
 
 
@@ -503,6 +512,8 @@ def apply_config(new: dict) -> None:
             p.restart()
     if layout_changed:
         ingest.restart()
+    if old.get("snmp") != new.get("snmp"):
+        start_snmp()
 
 
 def set_enabled(oid: str, enabled: bool) -> None:
@@ -582,6 +593,293 @@ def restart_self(delay: float = 1.5) -> None:
     threading.Thread(target=_go, daemon=True).start()
 
 
+# ---------------------------------------------------------------- SNMP
+
+# SNMP v1/v2c responder: read-only, Get, GetNext and GetBulk, standard library
+# only. Built in because Windows has no Net-SNMP to plug into (Lynx-Tx uses
+# snmpd pass_persist), and one file keeps the self-update simple.
+
+# BER
+
+INTEGER, OCTETS, NULL, OID, SEQ = 0x02, 0x04, 0x05, 0x06, 0x30
+COUNTER32, GAUGE32, TIMETICKS = 0x41, 0x42, 0x43
+NO_SUCH_OBJECT, NO_SUCH_INSTANCE, END_OF_MIB = 0x80, 0x81, 0x82
+GET, GETNEXT, RESPONSE, GETBULK = 0xA0, 0xA1, 0xA2, 0xA5
+
+TYPES = {"integer": INTEGER, "string": OCTETS, "counter": COUNTER32,
+         "gauge": GAUGE32, "timeticks": TIMETICKS}
+
+
+def _len(n: int) -> bytes:
+    if n < 0x80:
+        return bytes([n])
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(b)]) + b
+
+
+def tlv(tag: int, body: bytes) -> bytes:
+    return bytes([tag]) + _len(len(body)) + body
+
+
+def enc_int(tag: int, v: int) -> bytes:
+    v = int(v)
+    if tag == INTEGER:
+        n = max(1, (v + (v < 0)).bit_length() // 8 + 1)
+        return tlv(tag, v.to_bytes(n, "big", signed=True))
+    v &= 0xFFFFFFFF                              # Counter32 / Gauge32 / TimeTicks
+    return tlv(tag, v.to_bytes(max(1, v.bit_length() // 8 + 1), "big"))
+
+
+def enc_oid(oid: tuple) -> bytes:
+    body = bytearray([40 * oid[0] + oid[1]])
+    for sub in oid[2:]:
+        chunk = [sub & 0x7F]
+        sub >>= 7
+        while sub:
+            chunk.append(0x80 | (sub & 0x7F))
+            sub >>= 7
+        body += bytes(reversed(chunk))
+    return tlv(OID, bytes(body))
+
+
+def enc_value(kind: str, v) -> bytes:
+    tag = TYPES[kind]
+    if tag == OCTETS:
+        return tlv(OCTETS, str(v).encode("utf-8")[:255])
+    return enc_int(tag, v)
+
+
+def dec(buf: bytes, i: int):
+    """(tag, body, next index)"""
+    tag = buf[i]
+    n = buf[i + 1]
+    i += 2
+    if n & 0x80:
+        k = n & 0x7F
+        n = int.from_bytes(buf[i:i + k], "big")
+        i += k
+    return tag, buf[i:i + n], i + n
+
+
+def dec_seq(body: bytes) -> list:
+    out, i = [], 0
+    while i < len(body):
+        tag, b, i = dec(body, i)
+        out.append((tag, b))
+    return out
+
+
+def dec_oid(b: bytes) -> tuple:
+    oid = [b[0] // 40, b[0] % 40]
+    v = 0
+    for c in b[1:]:
+        v = (v << 7) | (c & 0x7F)
+        if not c & 0x80:
+            oid.append(v)
+            v = 0
+    return tuple(oid)
+
+
+
+class SnmpAgent:
+    """values(): {oid tuple: (kind, value)}, called at most every `cache` s."""
+
+    def __init__(self, values, community="public", host="0.0.0.0", port=161, cache=2.0):
+        self.values_fn, self.community = values, community.encode()
+        self.host, self.port, self.cache = host, int(port), cache
+        self._t, self._v, self._keys = 0.0, {}, []
+        self.sock, self.error, self.requests = None, None, 0
+
+    def start(self) -> bool:
+        try:
+            self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.sock.bind((self.host, self.port))
+        except OSError as e:
+            self.error = f"cannot listen on UDP {self.port}: {e}"
+            return False
+        threading.Thread(target=self._serve, name="snmp", daemon=True).start()
+        return True
+
+    def stop(self) -> None:
+        s, self.sock = self.sock, None
+        if s:
+            s.close()
+
+    def _table(self):
+        if time.time() - self._t > self.cache:
+            try:
+                self._v = self.values_fn()
+            except Exception as e:          # never let a status hiccup kill the agent
+                self.error = f"values: {e}"
+            self._keys = sorted(self._v)
+            self._t = time.time()
+        return self._v, self._keys
+
+    def _serve(self) -> None:
+        sock = self.sock                     # stop() clears self.sock; keep our own
+        while self.sock is sock:
+            try:
+                data, addr = sock.recvfrom(65535)
+            except OSError:
+                break
+            try:
+                reply = self.handle(data)
+            except Exception:
+                reply = None                 # malformed packet: ignore, as agents do
+            if reply:
+                try:
+                    sock.sendto(reply, addr)
+                except OSError:
+                    pass
+
+    def _next(self, keys, oid):
+        lo, hi = 0, len(keys)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if keys[mid] <= oid:
+                lo = mid + 1
+            else:
+                hi = mid
+        return keys[lo] if lo < len(keys) else None
+
+    def handle(self, data: bytes):
+        tag, body, _ = dec(data, 0)
+        if tag != SEQ:
+            return None
+        parts = dec_seq(body)
+        version = int.from_bytes(parts[0][1], "big")
+        if version not in (0, 1) or parts[1][1] != self.community:
+            return None                      # wrong community: silence, like snmpd
+        pdu_tag, pdu = parts[2]
+        f = dec_seq(pdu)
+        reqid = f[0][1]
+        a = int.from_bytes(f[1][1], "big", signed=True)
+        b = int.from_bytes(f[2][1], "big", signed=True)
+        oids = [dec_oid(dec_seq(vb)[0][1]) for _, vb in dec_seq(f[3][1])]
+        if pdu_tag == GETBULK and version == 0:
+            return None
+        self.requests += 1
+        values, keys = self._table()
+        out, err, err_index = [], 0, 0
+
+        def get(oid):
+            return values.get(oid)
+
+        if pdu_tag == GET:
+            for n, oid in enumerate(oids, 1):
+                v = get(oid)
+                if v:
+                    out.append((oid, enc_value(*v)))
+                elif version == 0:
+                    err, err_index = 2, n    # noSuchName
+                    break
+                else:
+                    tag = NO_SUCH_INSTANCE if oid[:-1] in {k[:-1] for k in keys} else NO_SUCH_OBJECT
+                    out.append((oid, bytes([tag, 0])))
+        elif pdu_tag == GETNEXT:
+            for n, oid in enumerate(oids, 1):
+                nxt = self._next(keys, oid)
+                if nxt:
+                    out.append((nxt, enc_value(*values[nxt])))
+                elif version == 0:
+                    err, err_index = 2, n
+                    break
+                else:
+                    out.append((oid, bytes([END_OF_MIB, 0])))
+        elif pdu_tag == GETBULK:
+            non_rep, max_rep = max(0, a), max(0, min(b, 50))
+            for oid in oids[:non_rep]:
+                nxt = self._next(keys, oid)
+                out.append((nxt, enc_value(*values[nxt])) if nxt else (oid, bytes([END_OF_MIB, 0])))
+            cur = list(oids[non_rep:])
+            for _ in range(max_rep):
+                if not cur:
+                    break
+                row, done = [], True
+                for k, oid in enumerate(cur):
+                    nxt = self._next(keys, oid) if oid else None
+                    if nxt:
+                        row.append((nxt, enc_value(*values[nxt])))
+                        cur[k], done = nxt, False
+                    else:
+                        row.append((oid or oids[non_rep + k], bytes([END_OF_MIB, 0])))
+                        cur[k] = None
+                out += row
+                if done:
+                    break
+        else:
+            return None
+
+        if err:                              # v1 error: echo the request's bindings
+            out = [(oid, tlv(NULL, b"")) for oid in oids]
+        vbs = b"".join(tlv(SEQ, enc_oid(o) + v) for o, v in out)
+        pdu_out = tlv(RESPONSE, tlv(INTEGER, reqid) + enc_int(INTEGER, err)
+                      + enc_int(INTEGER, err_index) + tlv(SEQ, vbs))
+        return tlv(SEQ, enc_int(INTEGER, version) + tlv(OCTETS, self.community) + pdu_out)
+
+
+SNMP_BASE = (1, 3, 6, 1, 4, 1, 8072, 9999, 1, 4)     # lynxEdge in mibs/LYNX-MIB.txt
+STATE_NUM = {"live": 1, "waiting": 2, "retrying": 3, "stopped": 4}
+snmp_agent = None
+
+
+def snmp_values() -> dict:
+    """lynxEdge's objects, from the same status the dashboard shows."""
+    st = api_status()
+    inp, outs = st["input"], st["outputs"]
+    b = SNMP_BASE
+    try:
+        free_mb = shutil.disk_usage(BASE).free // (1024 * 1024)
+    except OSError:
+        free_mb = 0
+    enabled = [o for o in outs if o["enabled"]]
+    v = {
+        b + (1, 0): ("integer", STATE_NUM.get(inp["state"], 3)),
+        b + (2, 0): ("gauge", round(st["data"]["in_mbps"] * 1000)),
+        b + (3, 0): ("counter", inp["restarts"]),
+        b + (4, 0): ("gauge", inp["uptime"]),
+        b + (5, 0): ("gauge", len(outs)),
+        b + (6, 0): ("gauge", sum(1 for o in outs if o["state"] == "live")),
+        b + (7, 0): ("gauge", round(st["data"]["out_mbps"] * 1000)),
+        b + (8, 0): ("gauge", round(st["data"]["uplink_mbps"] * 1000)),
+        b + (9, 0): ("string", VERSION),
+        b + (10, 0): ("gauge", int(time.time() - STARTED)),
+        b + (11, 0): ("gauge", free_mb),
+        b + (12, 0): ("gauge", sum(1 for o in enabled if o["state"] != "live")),
+    }
+    for n, o in enumerate(outs, 1):
+        row = {1: ("integer", n), 2: ("string", o["name"]), 3: ("string", o["key"]),
+               4: ("string", o["type"]), 5: ("integer", STATE_NUM.get(o["state"], 3)),
+               6: ("gauge", round(kbps_of(o["bitrate"])) if o["state"] == "live" else 0),
+               7: ("counter", o["restarts"]), 8: ("gauge", o["uptime"]),
+               9: ("integer", 1 if o["enabled"] else 2)}
+        for col, val in row.items():
+            v[b + (20, 1, col, n)] = val
+    return v
+
+
+def snmp_status() -> dict:
+    s = cfg.get("snmp") or {}
+    return {"enabled": bool(s.get("enabled")), "port": int(s.get("port", 161)),
+            "error": snmp_agent.error if snmp_agent else None,
+            "requests": snmp_agent.requests if snmp_agent else 0}
+
+
+def start_snmp() -> None:
+    """(Re)start the agent to match cfg["snmp"]."""
+    global snmp_agent
+    if snmp_agent:
+        snmp_agent.stop()
+        snmp_agent = None
+    s = cfg.get("snmp") or {}
+    if not s.get("enabled"):
+        return
+    snmp_agent = SnmpAgent(snmp_values, community=s.get("community") or "public",
+                            host=s.get("host") or "0.0.0.0", port=int(s.get("port", 161)))
+    if not snmp_agent.start():
+        ingest.add_log(f"SNMP: {snmp_agent.error}")
+
+
 # ---------------------------------------------------------------- web
 
 @asynccontextmanager
@@ -594,7 +892,10 @@ async def lifespan(_app):
         p = ensure_output(o)
         if o.get("enabled"):
             p.start()
+    start_snmp()
     yield
+    if snmp_agent:
+        snmp_agent.stop()
     for p in list(outputs.values()):
         p.stop()
     ingest.stop()
@@ -639,7 +940,7 @@ def api_status():
                 "uplink_mbps": float(cfg.get("uplink_mbps", 0) or 0)}
     return {"version": VERSION, "input": inp, "outputs": outs, "data": data,
             "edge_label": cfg.get("edge_label", "Lynx-Edge"),
-            "http_port": cfg.get("http_port", 8081)}
+            "http_port": cfg.get("http_port", 8081), "snmp": snmp_status()}
 
 
 @app.get("/api/config")

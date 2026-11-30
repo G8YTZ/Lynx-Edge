@@ -1,0 +1,149 @@
+# Lynx-Edge: Home Assistant example configuration
+# ============================================================================
+# Lynx-Edge over SNMP, in the same style as Lynx-Tx's
+# docs/home-assistant/lynx_tx_configuration.yaml. Copy the sections you need
+# into your own configuration.yaml.
+#
+# First switch the agent on: Lynx-Edge, Config, Monitoring (SNMP), On.
+#
+# SEARCH FOR  CHANGE-ME : the edge box's address, and the callsign. Home
+# Assistant makes the entity IDs from the names (sensor.gb3oo_edge_input and
+# so on); to use your own callsign, search and replace, matching case:
+#     GB3OO -> your callsign in capitals     gb3oo -> in lower case
+#
+# Merge rather than paste: if your configuration.yaml already has "sensor:"
+# or "template:", add these entries under your existing key.
+#
+# After editing: Developer tools, YAML, Check configuration, then
+# Settings, System, Restart (the SNMP sensors load only at start).
+#
+# The objects (lynxEdge in mibs/LYNX-MIB.txt), .1.3.6.1.4.1.8072.9999.1.4:
+#   .1.0 input state   1 live, 2 waiting, 3 retrying, 4 stopped
+#   .2.0 input kbit/s   .3.0 input restarts   .4.0 input up, s
+#   .5.0 outputs   .6.0 outputs live   .7.0 total out kbit/s
+#   .8.0 uplink budget kbit/s   .9.0 version   .10.0 Lynx-Edge up, s
+#   .11.0 free disk MB   .12.0 enabled outputs not live (0 = healthy)
+#   .20.1.<column>.<n> output n, in Config's order: 2 name, 5 state,
+#                     6 kbit/s, 7 restarts, 8 up s, 9 enabled (1 yes, 2 no)
+# ============================================================================
+
+sensor:
+  - platform: snmp
+    name: GB3OO Edge Input State
+    host: 192.168.40.103        # CHANGE-ME: your edge box's address
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.1.0
+    version: 2c
+    community: public           # CHANGE-ME if you changed it in Config
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Edge Input Rate
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.2.0
+    version: 2c
+    community: public
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Edge Output Rate
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.7.0
+    version: 2c
+    community: public
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Edge Outputs Down
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.12.0
+    version: 2c
+    community: public
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Edge Outputs Live
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.6.0
+    version: 2c
+    community: public
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Edge Uptime
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.10.0
+    version: 2c
+    community: public
+    unit_of_measurement: "h"
+    value_template: "{{ (value | int / 3600) | round(1) }}"
+    scan_interval: 60
+
+  - platform: snmp
+    name: GB3OO Edge Disk Free
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.11.0
+    version: 2c
+    community: public
+    unit_of_measurement: "GB"
+    value_template: "{{ (value | int / 1024) | round(1) }}"
+    scan_interval: 300
+
+  - platform: snmp
+    name: GB3OO Edge Version
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.9.0
+    version: 2c
+    community: public
+    scan_interval: 3600
+
+  # One pair per output you want to watch. n is the output's position in
+  # Config (1 = the first). CHANGE-ME: names and numbers to suit your outputs.
+  - platform: snmp
+    name: GB3OO Edge BATC State
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.20.1.5.1
+    version: 2c
+    community: public
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Edge BATC Rate
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.20.1.6.1
+    version: 2c
+    community: public
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+    scan_interval: 10
+
+template:
+  - sensor:
+      # Every state in words, for the tiles and alarms.
+      - name: "GB3OO Edge Input"
+        unique_id: gb3oo_edge_input
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
+             .get(states('sensor.gb3oo_edge_input_state'), 'No reply') }}
+
+      - name: "GB3OO Edge BATC"
+        unique_id: gb3oo_edge_batc
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
+             .get(states('sensor.gb3oo_edge_batc_state'), 'No reply') }}
+
+# An alarm to add to your automations (adjust the notify service):
+#
+# - alias: "GB3OO Edge: an output is down"
+#   trigger:
+#     - platform: numeric_state
+#       entity_id: sensor.gb3oo_edge_outputs_down
+#       above: 0
+#       for: "00:02:00"
+#   action:
+#     - service: notify.notify            # CHANGE-ME
+#       data:
+#         message: "Lynx-Edge: {{ states('sensor.gb3oo_edge_outputs_down') }} output(s) down"

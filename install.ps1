@@ -265,7 +265,7 @@ N $nssm set $ServiceName AppStderr "$InstallDir\service.log" | Out-Null
 N $nssm set $ServiceName AppRotateFiles 1 | Out-Null
 N $nssm set $ServiceName AppRotateBytes 1048576 | Out-Null
 
-foreach ($chk in @(@("TCP", $GuiPort, "web GUI"), @("UDP", $SrtPort, "SRT tap"))) {
+foreach ($chk in @(@("TCP", $GuiPort, "web GUI"), @("UDP", $SrtPort, "SRT tap"), @("UDP", 161, "SNMP agent (if you switch it on)"))) {
     $owner = Get-PortOwner $chk[0] $chk[1]
     if ($owner) {
         Warn ("{0} port {1} is already used by {2} (PID {3}). Lynx-Edge's {4} won't work until that's moved or stopped." -f `
@@ -277,14 +277,16 @@ N $nssm start $ServiceName | Out-Null
 
 # ------------------------------------------------------------------ firewall
 Step "Windows Firewall"
-Get-NetFirewallRule -DisplayName "Lynx-Edge GUI", "Lynx-Edge SRT tap", "Lynx-Edge SRT listeners" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+Get-NetFirewallRule -DisplayName "Lynx-Edge GUI", "Lynx-Edge SRT tap", "Lynx-Edge SRT listeners", "Lynx-Edge SNMP" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName "Lynx-Edge GUI" -Direction Inbound -Protocol TCP -LocalPort $GuiPort `
     -Profile Private, Domain -Action Allow | Out-Null
 New-NetFirewallRule -DisplayName "Lynx-Edge SRT tap" -Direction Inbound -Protocol UDP -LocalPort $SrtPort `
     -Profile Private, Domain -Action Allow | Out-Null
 New-NetFirewallRule -DisplayName "Lynx-Edge SRT listeners" -Direction Inbound -Protocol UDP -LocalPort "9100-9199" `
     -Profile Private, Domain -Action Allow | Out-Null
-Ok "Allowed TCP $GuiPort, UDP $SrtPort and UDP 9100-9199 (SRT listener outputs) on private and domain networks"
+New-NetFirewallRule -DisplayName "Lynx-Edge SNMP" -Direction Inbound -Protocol UDP -LocalPort 161 `
+    -Profile Private, Domain -Action Allow | Out-Null
+Ok "Allowed TCP $GuiPort, UDP $SrtPort, UDP 9100-9199 (SRT listener outputs) and UDP 161 (SNMP, when switched on in Config) on private and domain networks"
 $public = Get-NetConnectionProfile | Where-Object NetworkCategory -eq "Public"
 if ($public) {
     Warn ("Network '{0}' is classed as Public, where these rules don't apply. To change it:" -f $public[0].InterfaceAlias)

@@ -3,6 +3,11 @@
   "http_host": "0.0.0.0",
   "http_port": 8081,
   "ffmpeg": "",
+  "snmp": {
+    "enabled": false,
+    "port": 161,
+    "community": "public"
+  },
   "input": {
     "name": "Lynx-Tx SRT tap",
     "source_label": "Lynx-Tx",

@@ -24,6 +24,7 @@ Lynx-Tx --SRT--> Lynx-Edge ingest --+--> RTMP  H.264 1080p --> BATC
 - **Dashboard:** A live diagram of every port and leg, coloured by state, with codec, resolution, sound format, bitrate and speed for each.
 - **Data line:** Total in and out, measured live, against an optional uplink budget set in Config.
 - **Bitfocus Companion:** Start, stop and restart outputs from buttons.
+- **SNMP monitoring:** A built-in, read-only SNMP agent for Home Assistant and the like, on the same MIB as Lynx-Tx.
 - **One-click updates:** The dashboard shows an Update button when a newer version is on GitHub.
 
 ## Install on Windows
@@ -104,6 +105,35 @@ Generic HTTP module, POST requests:
 | Restart the ingest | `http://<edge-box>:8081/api/input/restart` |
 
 `<id>` is the ID you give each output in Config. Start and stop are remembered across reboots.
+
+## Monitoring (SNMP)
+
+Lynx-Edge has its own SNMP agent built in, so it needs nothing extra on Windows. It's read-only (SNMP v1 and v2c, Get, GetNext and GetBulk) and off until you switch it on: **Config, Monitoring (SNMP), On**, then **Save and apply**. The footer then shows `SNMP :161`, or the reason it couldn't start (usually another program, such as the Windows SNMP Service, already using UDP 161: stop that, or choose another port).
+
+The objects are `lynxEdge` in [`mibs/LYNX-MIB.txt`](mibs/LYNX-MIB.txt), the Lynx family's one MIB, at `.1.3.6.1.4.1.8072.9999.1.4`:
+
+| OID | Object |
+|---|---|
+| `.1.0` | Input state: 1 live, 2 waiting, 3 retrying, 4 stopped |
+| `.2.0` | Input bit rate, kbit/s |
+| `.3.0` | Input restarts |
+| `.4.0` | Input uptime, seconds |
+| `.5.0` / `.6.0` | Outputs configured / live |
+| `.7.0` | Total output bit rate, kbit/s |
+| `.8.0` | Uplink budget, kbit/s (0 = off) |
+| `.9.0` | Version |
+| `.10.0` | Lynx-Edge uptime, seconds |
+| `.11.0` | Free disk space, MB |
+| `.12.0` | **Enabled outputs that aren't live: the one to alarm on (0 is healthy)** |
+| `.20.1.<col>.<n>` | Output *n* (its position in Config): 2 name, 3 id, 4 type, 5 state, 6 kbit/s, 7 restarts, 8 uptime, 9 enabled |
+
+Try it from any machine with Net-SNMP:
+
+```bash
+snmpwalk -v2c -c public -On <edge-box> .1.3.6.1.4.1.8072.9999.1.4
+```
+
+For Home Assistant, [`docs/home-assistant/lynx_edge_configuration.yaml`](docs/home-assistant/lynx_edge_configuration.yaml) has ready-made sensors, the states in words, and an "output down" alarm.
 
 ## Limits
 
