@@ -34,7 +34,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.10.2"
+VERSION = "0.11.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -44,7 +44,7 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 UPDATE_VERSION_URL = "https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/lynx_edge.py"
 UPDATE_ZIP_URL = "https://github.com/G8YTZ/Lynx-Edge/archive/refs/heads/main.zip"
 UPDATE_FILES = ["lynx_edge.py", "index.html", "lynx_edge_config.example.json",
-                "README.md", "install.ps1", "start_lynx_edge.bat"]
+                "README.md", "install.ps1", "install.sh", "start_lynx_edge.bat"]
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 lock = threading.RLock()
@@ -214,6 +214,17 @@ def ingest_cmd() -> list:
 QSV_SIZES = {"2160": (3840, 2160), "1080": (1920, 1080), "720": (1280, 720)}
 
 
+def intel_route() -> str:
+    """How the "Quick Sync" choices reach the Intel GPU: ffmpeg's QSV on
+    Windows, VA-API on Linux (the same hardware, through the iHD or i965
+    driver). The config keeps the names h264_qsv and hevc_qsv either way."""
+    return "qsv" if os.name == "nt" else "vaapi"
+
+
+def vaapi_device() -> str:
+    return cfg.get("vaapi_device") or "/dev/dri/renderD128"
+
+
 def video_args(o: dict, v: str) -> list:
     if v == "copy":
         return ["-c:v", "copy"]
@@ -221,15 +232,20 @@ def video_args(o: dict, v: str) -> list:
     scale = str(o.get("scale", "source"))
     if scale in QSV_SIZES:
         w, h = QSV_SIZES[scale]
-        if v.endswith("_qsv"):
+        if v.endswith("_qsv") and intel_route() == "vaapi":
+            args += ["-vf", f"scale_vaapi=w={w}:h={h}"]
+        elif v.endswith("_qsv"):
             args += ["-vf", f"vpp_qsv=w={w}:h={h}"]
         else:
             args += ["-vf", f"scale=-2:'min({h},ih)'"]
     br = int(o.get("video_bitrate_k", 4000))
-    args += ["-c:v", v, "-b:v", f"{br}k", "-maxrate", f"{br}k",
+    enc = v.replace("_qsv", "_vaapi") if v.endswith("_qsv") and intel_route() == "vaapi" else v
+    args += ["-c:v", enc, "-b:v", f"{br}k", "-maxrate", f"{br}k",
              "-bufsize", f"{br * 2}k", "-g", str(int(o.get("gop", 50)))]
     if v == "libx264":
         args += ["-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"]
+    elif enc.endswith("_vaapi"):
+        args += ["-rc_mode", "VBR"]
     else:
         args += ["-preset", o.get("qsv_preset", "slower")]
     return args
@@ -266,7 +282,11 @@ def output_cmd(oid: str) -> list:
     if v in ("h264_qsv", "hevc_qsv"):
         # whole path on the GPU: QSV decode, vpp_qsv scale, QSV encode
         # (the recipe proven on the GB3JT N95's old batc-stream.bat)
-        cmd += ["-hwaccel", "qsv", "-hwaccel_output_format", "qsv"]
+        if intel_route() == "vaapi":
+            cmd += ["-hwaccel", "vaapi", "-hwaccel_output_format", "vaapi",
+                    "-vaapi_device", vaapi_device()]
+        else:
+            cmd += ["-hwaccel", "qsv", "-hwaccel_output_format", "qsv"]
     cmd += ["-i", src]
     if v == "copy" and o["type"] == "srt":
         cmd += ["-map", "0:v?", "-map", "0:a?", "-c", "copy"]   # as transmitted

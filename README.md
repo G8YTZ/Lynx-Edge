@@ -57,6 +57,24 @@ Run it again at any time to update. Your settings in `lynx_edge_config.json` are
 
 Options: `-InstallDir`, `-GuiPort`, `-SrtPort`, and `-Uninstall` (removes the service and firewall rules, keeps your files).
 
+## Install on Linux
+
+For an Intel mini PC (a NUC, an N100 box) or an ARM board (a ROCK 5C, a Pi), on **Debian 12 or 13** or **Ubuntu**. A server install with no desktop is ideal. As your normal user (not root):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/install.sh | bash
+```
+
+The installer:
+
+1. Installs Python with FastAPI and uvicorn (in a venv if the system's FastAPI is too old), ffmpeg with SRT, and TSDuck.
+2. On Intel, installs the VA-API driver, so the **Quick Sync** choices use the GPU exactly as on Windows (Linux reaches it through VA-API). On Debian the encoding driver is in **non-free**: if the installer says no encoder was found, add `non-free` to your apt sources and run it again. Copy outputs never need it.
+3. Copies Lynx-Edge to `~/lynx-edge` and keeps your settings when run again.
+4. Runs it as the **lynx-edge** systemd service: starts at boot, restarts if it stops (`journalctl -u lynx-edge` for its log). It may use UDP 161 for SNMP without running as root.
+5. Opens the ports in `ufw`, if it's on.
+
+On an ARM board there's no Quick Sync: copy outputs are unaffected, and any re-encode uses H.264 software for now.
+
 ## Set it up
 
 ![Lynx-Edge config portal: input, RTMP and SRT outputs](docs/config.png)
@@ -92,7 +110,7 @@ A listener output serves one viewer at a time, which is what it's for: monitorin
 
 When a newer version is on GitHub, the dashboard shows an **Update** button. Click it: Lynx-Edge downloads the new version, checks it, keeps a backup of the current files in `backup\`, swaps them in and restarts. Your settings are never touched. **Check for updates** at the bottom of the page asks GitHub straight away.
 
-Running the installer again does the same, plus any Python, ffmpeg, TSDuck or firewall changes a new version needs.
+Running the installer again (`install.ps1` on Windows, `install.sh` on Linux) does the same, plus any Python, ffmpeg, TSDuck or firewall changes a new version needs.
 
 **Updating to 0.10 or later from the button:** The copies need TSDuck, which only the installer adds. Until you run it, Lynx-Edge carries on with ffmpeg (one programme, no EPG on the copies) and says so in yellow at the bottom of the page. Run the installer once, or install TSDuck from [tsduck.io](https://tsduck.io) and restart the service.
 

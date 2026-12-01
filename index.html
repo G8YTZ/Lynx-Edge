@@ -300,7 +300,7 @@ async function loadLog(k) {
 /* ---------- config portal ---------- */
 const OUT_FIELDS = {
   rtmp: [["name","Name"],["id","ID (used by Companion URLs)"],["url","RTMP URL including stream key","password"],
-         ["video","Video","select:h264_qsv=H.264 Quick Sync (N95 GPU)|libx264=H.264 software|copy=Copy H.265 (Enhanced RTMP only)"],
+         ["video","Video","select:h264_qsv=H.264 Quick Sync (Intel GPU)|libx264=H.264 software|copy=Copy H.265 (Enhanced RTMP only)"],
          ["scale","Output resolution (16:9)","select:source=Same as source|2160=2160p UHD|1080=1080p|720=720p"],
          ["video_bitrate_k","Video kb/s","number"],["audio_bitrate_k","AAC kb/s","number"],["gop","GOP frames","number"],
          ["extra_args","Extra ffmpeg args","wide"]],
@@ -309,7 +309,7 @@ const OUT_FIELDS = {
          ["host","Destination host (caller)"],["port","Port","number"],
          ["latency_ms","Latency ms","number"],["passphrase","Passphrase (10 to 79 chars)","password"],
          ["streamid","Stream ID"],
-         ["video","Video","select:copy=Copy (as transmitted)|hevc_qsv=H.265 Quick Sync (N95 GPU)|h264_qsv=H.264 Quick Sync (N95 GPU)|libx264=H.264 software"],
+         ["video","Video","select:copy=Copy (as transmitted)|hevc_qsv=H.265 Quick Sync (Intel GPU)|h264_qsv=H.264 Quick Sync (Intel GPU)|libx264=H.264 software"],
          ["scale","Output resolution (16:9, re-encode only)","select:source=Same as source|2160=2160p UHD|1080=1080p|720=720p"],
          ["video_bitrate_k","Video kb/s (re-encode only)","number"],["gop","GOP frames","number"],
          ["extra_args","Extra ffmpeg args","wide"]]
