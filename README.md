@@ -7,20 +7,20 @@ Part of the Lynx family of amateur DATV tools by G8YTZ.
 ![Lynx-Edge dashboard: live signal flow from the Lynx-Tx tap to BATC, a club edge server and a shack monitor](docs/dashboard.png)
 
 ```
-Lynx-Tx --SRT--> Lynx-Edge ingest --+--> RTMP  H.264 1080p --> BATC
-                                    +--> SRT   copy (as transmitted) --> edge server
-                                    +--> SRT   H.265 720p --> your Mac
+Lynx-Tx --SRT--> TSDuck ingest --> fan-out --+--> ffmpeg  RTMP H.264 1080p --> BATC
+                                             +--> TSDuck  SRT copy, bit for bit --> edge server
+                                             +--> ffmpeg  SRT H.265 720p --> your Mac
 ```
 
 ## What it does
 
-- **Ingest:** Listens for the Lynx-Tx SRT tap (or calls it) and copies the stream untouched.
+- **Ingest:** Listens for the Lynx-Tx SRT tap (or calls it) and takes the stream in untouched, with TSDuck.
 - **Independent outputs:** Every output runs in its own process. If BATC drops, nothing else notices, and each output retries on its own.
 - **RTMP outputs:** H.264 on Intel Quick Sync (decode, scale and encode all on the GPU), software x264, or H.265 copy for Enhanced RTMP. AAC stereo sound, mixed down from 5.1 when needed.
-- **SRT outputs:** Copy (exactly as transmitted, including 5.1 sound), or re-encode to H.265 or H.264 at a lower resolution and bitrate. Sound is always passed through.
+- **SRT outputs:** Copy, bit for bit as transmitted: both programmes, 5.1 sound, the programme guide (EPG), the NIT and the time, sent by TSDuck. Or re-encode to H.265 or H.264 at a lower resolution and bitrate (programme 1; sound passed through).
 - **Caller or listener:** An SRT output either dials out to a server, or listens so a viewer (VLC, the Lynx Apple TV app) can dial in.
 - **Resolution:** 2160p, 1080p or 720p, down-scaling only.
-- **Follows the source:** When the transmitted format changes (AAC to AC-3, say), the outputs restart themselves to match.
+- **Follows the source:** Lynx-Edge reads the stream's programme tables. When the transmitted format changes (AAC to AC-3, or a second programme appearing), the re-encoding outputs restart themselves to match; the copies just carry on.
 - **Dashboard:** A live diagram of every port and leg, coloured by state, with codec, resolution, sound format, bitrate and speed for each.
 - **Data line:** Total in and out, measured live, against an optional uplink budget set in Config.
 - **Bitfocus Companion:** Start, stop and restart outputs from buttons.
@@ -48,9 +48,10 @@ The installer:
 1. Copies Lynx-Edge to `C:\Lynx-Edge`.
 2. Finds Python 3.9 or later, or installs Python 3.12, then adds FastAPI and uvicorn.
 3. Finds an ffmpeg with SRT support, or downloads the gyan.dev full build to `C:\ffmpeg`.
-4. Installs NSSM and runs Lynx-Edge as the **Lynx-Edge** Windows service: starts at boot, restarts if it stops, logs to `C:\Lynx-Edge\service.log`.
-5. Opens the Windows Firewall for the web GUI (TCP 8081), the SRT tap (UDP 9000) and SRT listener outputs (UDP 9100-9199) on private networks.
-6. Warns you if anything else is already using those ports.
+4. Finds TSDuck, or installs it (winget, or the latest Windows release from GitHub), for the as-transmitted copies.
+5. Installs NSSM and runs Lynx-Edge as the **Lynx-Edge** Windows service: starts at boot, restarts if it stops, logs to `C:\Lynx-Edge\service.log`.
+6. Opens the Windows Firewall for the web GUI (TCP 8081), the SRT tap (UDP 9000), SRT listener outputs (UDP 9100-9199) and SNMP (UDP 161) on private networks.
+7. Warns you if anything else is already using those ports.
 
 Run it again at any time to update. Your settings in `lynx_edge_config.json` are kept.
 
@@ -91,7 +92,9 @@ A listener output serves one viewer at a time, which is what it's for: monitorin
 
 When a newer version is on GitHub, the dashboard shows an **Update** button. Click it: Lynx-Edge downloads the new version, checks it, keeps a backup of the current files in `backup\`, swaps them in and restarts. Your settings are never touched. **Check for updates** at the bottom of the page asks GitHub straight away.
 
-Running the installer again does the same, plus any Python, ffmpeg or firewall changes a new version needs.
+Running the installer again does the same, plus any Python, ffmpeg, TSDuck or firewall changes a new version needs.
+
+**Updating to 0.10 or later from the button:** The copies need TSDuck, which only the installer adds. Until you run it, Lynx-Edge carries on with ffmpeg (one programme, no EPG on the copies) and says so in yellow at the bottom of the page. Run the installer once, or install TSDuck from [tsduck.io](https://tsduck.io) and restart the service.
 
 ## Bitfocus Companion
 

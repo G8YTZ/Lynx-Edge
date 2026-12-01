@@ -2,8 +2,12 @@
 """
 Lynx-Edge: receives the Lynx-Tx SRT tap and fans it out to independent outputs.
 
-  Lynx-Tx tap --SRT--> ingest (ffmpeg, -c copy) --tee--> udp://127.0.0.1:10001.. --> one ffmpeg per output
-                                                                                    (RTMP H.264 / SRT copy)
+  Lynx-Tx tap --SRT--> ingest (TSDuck) --> udp :10000 --> fan-out (Python, untouched copies)
+                --> udp :10001.. --> one process per output: TSDuck for SRT copies (bit for bit,
+                    both programmes, EPG, NIT and time), ffmpeg for re-encodes (RTMP H.264 etc.)
+
+Without TSDuck it falls back to ffmpeg for the ingest and copies, which repackage the stream
+(one programme, no EPG): the footer says so.
 
 Each output runs in its own ffmpeg process with automatic restart, so one failing
 destination never disturbs the others. Web GUI and API on http_port (default 8081; VLC has 8080).
@@ -30,7 +34,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -134,6 +138,35 @@ def ffmpeg_bin() -> str:
     return cfg.get("ffmpeg") or shutil.which("ffmpeg") or "ffmpeg"
 
 
+TSP_WINDOWS = r"C:\Program Files\TSDuck\bin\tsp.exe"
+
+
+def tsp_bin():
+    """TSDuck's tsp, or None. Without it the copy path falls back to ffmpeg,
+    which repackages the stream (one programme, no EPG)."""
+    p = cfg.get("tsp") if cfg.get("tsp") and os.path.exists(cfg["tsp"]) else shutil.which("tsp")
+    if not p and os.name == "nt" and os.path.exists(TSP_WINDOWS):
+        p = TSP_WINDOWS
+    return p or None
+
+
+TSP_RATE = ["-P", "bitrate_monitor", "--periodic-bitrate", "1", "--time-interval", "1"]
+
+
+def tsp_srt_args(mode, host, port, latency_ms, passphrase="", streamid="") -> list:
+    if mode == "listener":
+        a = ["--listener", f"{host}:{int(port)}" if host and host != "0.0.0.0" else str(int(port)),
+             "--multiple"]
+    else:
+        a = ["--caller", f"{host}:{int(port)}"]
+    a += ["--latency", str(int(latency_ms))]
+    if passphrase:
+        a += ["--passphrase", passphrase]
+    if streamid:
+        a += ["--streamid", streamid]
+    return a
+
+
 def fan_port(oid: str) -> int:
     ids = [o["id"] for o in cfg["outputs"]]
     return FANOUT_BASE_PORT + ids.index(oid)
@@ -162,16 +195,20 @@ def base_cmd() -> list:
 
 
 def ingest_cmd() -> list:
+    """The SRT tap to udp://127.0.0.1:METER_PORT, untouched (TSDuck) or
+    repackaged (ffmpeg, when TSDuck is missing). The fan-out copies it on."""
     i = cfg["input"]
+    tsp = tsp_bin()
+    if tsp:
+        host = i.get("host") or ("0.0.0.0" if i["mode"] == "listener" else "")
+        return ([tsp, "-I", "srt"] + tsp_srt_args(i["mode"], host, i["port"], i.get("latency_ms", 200),
+                                                   i.get("passphrase", ""), i.get("streamid", ""))
+                + TSP_RATE + ["-O", "ip", f"127.0.0.1:{METER_PORT}"])
     host = i.get("host") or ("0.0.0.0" if i["mode"] == "listener" else "")
     url = srt_url(host, i["port"], i["mode"], i.get("latency_ms", 200),
                   i.get("passphrase", ""), i.get("streamid", ""))
-    cmd = base_cmd() + ["-i", url, "-map", "0:v?", "-map", "0:a?", "-c", "copy"]
-    targets = [f"[f=mpegts:onfail=ignore]udp://127.0.0.1:{METER_PORT}?pkt_size=1316"]
-    targets += [f"[f=mpegts:onfail=ignore]udp://127.0.0.1:{fan_port(o['id'])}?pkt_size=1316"
-                for o in cfg["outputs"]]
-    cmd += ["-f", "tee", "|".join(targets)]
-    return cmd
+    return base_cmd() + ["-i", url, "-map", "0:v?", "-map", "0:a?", "-c", "copy",
+                         "-f", "mpegts", f"udp://127.0.0.1:{METER_PORT}?pkt_size=1316"]
 
 
 QSV_SIZES = {"2160": (3840, 2160), "1080": (1920, 1080), "720": (1280, 720)}
@@ -207,8 +244,20 @@ def effective_video(o: dict) -> str:
     return v
 
 
+def tsp_copy(o: dict) -> bool:
+    """An SRT output sent bit for bit by TSDuck."""
+    return o["type"] == "srt" and effective_video(o) == "copy" and tsp_bin() is not None
+
+
 def output_cmd(oid: str) -> list:
     o = find_output(oid)
+    if tsp_copy(o):
+        listen = o.get("mode", "caller") == "listener"
+        return ([tsp_bin(), "-I", "ip", str(fan_port(oid)), "--local-address", "127.0.0.1",
+                 "--buffer-size", "4000000"] + TSP_RATE + ["-O", "srt"]
+                + tsp_srt_args("listener" if listen else "caller", "" if listen else o["host"],
+                               o["port"], o.get("latency_ms", 500),
+                               o.get("passphrase", ""), o.get("streamid", "")))
     # timeout (µs): exit when the ingest goes quiet, so a fresh stream is probed cleanly
     src = (f"udp://127.0.0.1:{fan_port(oid)}?fifo_size=1000000"
            f"&overrun_nonfatal=1&timeout=10000000")
@@ -243,6 +292,7 @@ def output_cmd(oid: str) -> list:
 
 
 STREAM_RE = re.compile(r"Stream #\d+:\d+.*?: (Video|Audio): (.*)")
+TSP_RATE_RE = re.compile(r"TS bitrate:\s*([\d,]+)\s*bits/s")
 
 
 def parse_stream(kind: str, rest: str) -> dict:
@@ -394,6 +444,11 @@ class Supervised:
                     key = m.group(1).lower()
                     if key not in self.media[self._section]:
                         self.media[self._section][key] = parse_stream(m.group(1), m.group(2))
+                t = TSP_RATE_RE.search(line)
+                if t:
+                    bps = int(t.group(1).replace(",", ""))
+                    self.stats = {"bitrate": f"{bps / 1000:.1f}kbits/s", "updated": time.time()}
+                    continue
                 if "speed=" in line and ("bitrate=" in line or "time=" in line):
                     st = dict(re.findall(r"(\w+)=\s*(\S+)", line))
                     st["updated"] = time.time()
@@ -422,26 +477,64 @@ class Supervised:
         }
 
 
-class InputMeter:
-    """Counts the bytes the ingest delivers, giving the true incoming bitrate."""
+VIDEO_TYPES = {0x01: "mpeg1video", 0x02: "mpeg2video", 0x1B: "h264", 0x24: "hevc"}
+AUDIO_TYPES = {0x03: "mp2", 0x04: "mp2", 0x0F: "aac", 0x11: "aac", 0x81: "ac3", 0x87: "eac3"}
+AUDIO_DESCRIPTORS = {0x6A: "ac3", 0x7A: "eac3", 0x7C: "aac"}    # DVB, in a private (0x06) stream
+
+
+class Fanout:
+    """Receives the ingest's packets on METER_PORT and copies each datagram,
+    untouched, to every output's port; measures the incoming rate; and reads
+    the PAT and PMTs to know what the stream carries (programmes, codecs).
+    A change of programmes or codecs restarts the re-encoding outputs, which
+    can't follow one mid-stream (the TSDuck copies don't care)."""
+
+    SETTLE_S = 5.0          # after the stream (re)starts, while the PMTs arrive
 
     def __init__(self, port: int):
         self.port, self.kbps, self.last = port, 0.0, 0.0
-        threading.Thread(target=self._run, name="meter", daemon=True).start()
+        self.targets = []
+        self.on_change = None
+        self.known = None       # the settled layout, kept across gaps in the feed
+        self._reset()
+        threading.Thread(target=self._run, name="fanout", daemon=True).start()
+
+    def _reset(self) -> None:
+        """Relearn the PAT and PMTs (after a gap), but remember what we had."""
+        self.pmt_pids, self.programs, self.signature = {}, {}, None
+        self.settle_until = time.time() + self.SETTLE_S
+
+    def set_targets(self, ports) -> None:
+        self.targets = list(ports)
 
     def _run(self) -> None:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
-        except OSError:
-            pass
-        sock.bind(("127.0.0.1", self.port))
-        sock.settimeout(1.0)
+        rx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        for sk in (rx, tx):
+            try:
+                sk.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF if sk is rx else socket.SO_SNDBUF,
+                              4 * 1024 * 1024)
+            except OSError:
+                pass
+        rx.bind(("127.0.0.1", self.port))
+        rx.settimeout(1.0)
         count, t0 = 0, time.time()
         while True:
             try:
-                count += len(sock.recv(65536))
+                data = rx.recv(65536)
+                if time.time() - self.last > 3:
+                    self._reset()                   # a new stream: learn it afresh
                 self.last = time.time()
+                count += len(data)
+                for port in self.targets:
+                    try:
+                        tx.sendto(data, ("127.0.0.1", port))
+                    except OSError:
+                        pass                         # nobody on that port (Windows reports it)
+                try:
+                    self._psi(data)
+                except Exception:
+                    pass
             except socket.timeout:
                 pass
             except OSError:
@@ -453,6 +546,88 @@ class InputMeter:
                 if now - self.last > 3:
                     self.kbps = 0.0
                 count, t0 = 0, now
+                self._check(now)
+
+    def _check(self, now: float) -> None:
+        """Once the layout has settled, compare it with the last one we knew."""
+        if self.signature is None or now < self.settle_until or now - self.last > 3:
+            return
+        if self.signature != self.known:
+            old, self.known = self.known, self.signature
+            if old is not None and self.on_change:
+                self.on_change(old, self.signature)
+
+    def _psi(self, data: bytes) -> None:
+        """PAT and PMT sections that start and end in one packet (Lynx-Tx's do)."""
+        for off in range(0, len(data) - 187, 188):
+            pkt = data[off:off + 188]
+            if pkt[0] != 0x47 or not pkt[1] & 0x40:
+                continue
+            pid = ((pkt[1] & 0x1F) << 8) | pkt[2]
+            if pid != 0 and pid not in self.pmt_pids:
+                continue
+            afc = (pkt[3] >> 4) & 3
+            if not afc & 1:
+                continue
+            i = 4 + (1 + pkt[4] if afc & 2 else 0)
+            if i >= 188:
+                continue
+            i += 1 + pkt[i]                          # pointer field
+            if i + 3 > 188:
+                continue
+            tid = pkt[i]
+            slen = ((pkt[i + 1] & 0x0F) << 8) | pkt[i + 2]
+            sec = pkt[i:i + 3 + slen]
+            if len(sec) < 3 + slen or slen < 9:
+                continue
+            end = 3 + slen - 4                       # before the CRC
+            if pid == 0 and tid == 0x00:
+                pmts = {}
+                for j in range(8, end - 3, 4):
+                    prog = (sec[j] << 8) | sec[j + 1]
+                    if prog:
+                        pmts[((sec[j + 2] & 0x1F) << 8) | sec[j + 3]] = prog
+                if pmts != self.pmt_pids:
+                    self.pmt_pids = pmts
+                    self.programs = {p: v for p, v in self.programs.items() if p in pmts.values()}
+                    self._update()
+            elif tid == 0x02:
+                prog = (sec[3] << 8) | sec[4]
+                j = 12 + (((sec[10] & 0x0F) << 8) | sec[11])
+                streams = []
+                while j + 5 <= end:
+                    st = sec[j]
+                    epid = ((sec[j + 1] & 0x1F) << 8) | sec[j + 2]
+                    esl = ((sec[j + 3] & 0x0F) << 8) | sec[j + 4]
+                    codec = VIDEO_TYPES.get(st) or AUDIO_TYPES.get(st)
+                    if st == 0x06:
+                        d, k = sec[j + 5:j + 5 + esl], 0
+                        while k + 2 <= len(d):
+                            codec = codec or AUDIO_DESCRIPTORS.get(d[k])
+                            k += 2 + d[k + 1]
+                    streams.append((st, epid, codec))
+                    j += 5 + esl
+                if self.programs.get(prog) != tuple(streams):
+                    self.programs[prog] = tuple(streams)
+                    self._update()
+
+    def _update(self) -> None:
+        self.signature = tuple(sorted((p, tuple((st, pid) for st, pid, _ in v))
+                                      for p, v in self.programs.items()))
+
+    def media(self) -> dict:
+        """The first programme's codecs, as ffmpeg names them, and how many programmes."""
+        if not self.programs:
+            return {}
+        first = self.programs[min(self.programs)]
+        v = next((c for st, _, c in first if c in VIDEO_TYPES.values()), None)
+        a = next((c for st, _, c in first if c in AUDIO_TYPES.values() or c in AUDIO_DESCRIPTORS.values()), None)
+        m = {"programmes": len(self.programs)}
+        if v:
+            m["video"] = {"codec": v}
+        if a:
+            m["audio"] = {"codec": a}
+        return m
 
 
 meter = None
@@ -467,16 +642,22 @@ ingest = Supervised("ingest", "Input", ingest_cmd)
 outputs: dict = {}
 
 
-def _ingest_media(sig: tuple) -> None:
-    old, ingest.media_sig = ingest.media_sig, sig
-    if old is not None and old != sig:
-        ingest.add_log(f"input format changed {old} -> {sig}: restarting outputs")
-        for p in list(outputs.values()):
-            if p.want:
-                p.restart()
+def _stream_changed(old: tuple, new: tuple) -> None:
+    """Programmes or codecs changed (AAC to AC-3, a second programme...): the
+    re-encoding outputs restart to pick it up; TSDuck copies carry on."""
+    ingest.add_log(f"stream changed {old} -> {new}: restarting re-encoding outputs")
+    with lock:
+        redo = [outputs[o["id"]] for o in cfg["outputs"]
+                if o["id"] in outputs and not tsp_copy(o)]
+    for p in redo:
+        if p.want:
+            p.restart()
 
 
-ingest.on_media = _ingest_media
+def update_targets() -> None:
+    if meter:
+        with lock:
+            meter.set_targets([fan_port(o["id"]) for o in cfg["outputs"]])
 
 
 def ensure_output(o: dict) -> Supervised:
@@ -495,8 +676,12 @@ def apply_config(new: dict) -> None:
         cfg = new
         save_config(new)
     ingest.name = new["input"].get("name") or "Input"
-    layout_changed = (old.get("input") != new["input"] or
-                      [o["id"] for o in old.get("outputs", [])] != [o["id"] for o in new["outputs"]])
+    input_changed = (old.get("input") != new["input"] or
+                     old.get("tsp", "") != new.get("tsp", ""))
+    # an output's port is its position in the list: a new order moves them all
+    layout_changed = input_changed or ([o["id"] for o in old.get("outputs", [])]
+                                       != [o["id"] for o in new["outputs"]])
+    update_targets()
     new_ids = {o["id"] for o in new["outputs"]}
     for oid in list(outputs):
         if oid not in new_ids:
@@ -510,7 +695,7 @@ def apply_config(new: dict) -> None:
             p.start()
         elif layout_changed or old_by_id.get(o["id"]) != o:
             p.restart()
-    if layout_changed:
+    if input_changed:
         ingest.restart()
     if old.get("snmp") != new.get("snmp"):
         start_snmp()
@@ -885,7 +1070,9 @@ def start_snmp() -> None:
 @asynccontextmanager
 async def lifespan(_app):
     global meter
-    meter = InputMeter(METER_PORT)
+    meter = Fanout(METER_PORT)
+    meter.on_change = _stream_changed
+    update_targets()
     ingest.name = cfg["input"].get("name") or "Input"
     ingest.start()
     for o in cfg["outputs"]:
@@ -909,8 +1096,24 @@ def index():
     return FileResponse(BASE / "index.html", headers={"Cache-Control": "no-store"})
 
 
+def stream_media() -> dict:
+    """What the stream carries: codecs and programmes from the fan-out's PMT
+    reading, with the picture size and sound layout from any ffmpeg output
+    that has decoded it."""
+    m = meter.media() if meter else {}
+    for p in list(outputs.values()):
+        fin = p.media.get("in", {})
+        if "video" in m and fin.get("video", {}).get("codec") == m["video"]["codec"]:
+            m["video"] = dict(fin["video"])
+        if "audio" in m and fin.get("audio", {}).get("codec") == m["audio"]["codec"]:
+            m["audio"] = dict(fin["audio"])
+    return m
+
+
 @app.get("/api/status")
 def api_status():
+    tsp = tsp_bin() is not None
+    sm = stream_media()
     with lock:
         outs = []
         for o in cfg["outputs"]:
@@ -919,19 +1122,26 @@ def api_status():
                       fan_port=fan_port(o["id"]),
                       detail=(f"RTMP {o.get('video')} {o.get('video_bitrate_k', '')}k"
                               if o["type"] == "rtmp" else
-                              (f"SRT {o.get('mode', 'caller')}, copy, {o.get('latency_ms', 500)} ms"
+                              (f"SRT {o.get('mode', 'caller')}, copy{' as transmitted' if tsp else ''}, "
+                               f"{o.get('latency_ms', 500)} ms"
                                if effective_video(o) == "copy" else
                                f"SRT {o.get('mode', 'caller')}, {o.get('video')} {o.get('video_bitrate_k', '')}k")),
                       mode=o.get("mode", "caller"),
                       target=redact(o["url"]) if o["type"] == "rtmp"
                       else (f"listening on :{o['port']}" if o.get("mode") == "listener"
                             else f"{o['host']}:{o['port']}"))
+            if tsp_copy(o):
+                st["media"] = {"in": sm, "out": sm if st["state"] == "live" else {}}
             outs.append(st)
         i = cfg["input"]
         inp = ingest.status()
         inp["target"] = f"{i['mode']} {i.get('host') or '0.0.0.0'}:{i['port']}"
         inp.update(mode=i["mode"], port=i["port"], latency_ms=i.get("latency_ms", 200),
                    source_label=i.get("source_label", "Lynx-Tx"))
+        if inp["state"] == "live" and sm:
+            inp["media"] = {"in": sm if tsp else {**inp["media"].get("in", {}),
+                                                  "programmes": sm.get("programmes", 1)},
+                            "out": {}}
         in_kbps = meter.kbps if meter and inp["state"] == "live" else 0.0
         if in_kbps:
             inp["bitrate"] = f"{in_kbps:.1f}kbits/s"
@@ -940,7 +1150,7 @@ def api_status():
                 "uplink_mbps": float(cfg.get("uplink_mbps", 0) or 0)}
     return {"version": VERSION, "input": inp, "outputs": outs, "data": data,
             "edge_label": cfg.get("edge_label", "Lynx-Edge"),
-            "http_port": cfg.get("http_port", 8081), "snmp": snmp_status()}
+            "http_port": cfg.get("http_port", 8081), "snmp": snmp_status(), "tsduck": tsp}
 
 
 @app.get("/api/config")

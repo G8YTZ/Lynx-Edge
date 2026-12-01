@@ -88,6 +88,7 @@
         <div><label>Diagram label<input data-k="edge_label"></label></div>
         <div><label>Web port (restart to apply)<input data-k="http_port" type="number"></label></div>
         <div class="wide"><label>ffmpeg path (blank uses PATH)<input data-k="ffmpeg" placeholder="C:\ffmpeg\bin\ffmpeg.exe"></label></div>
+        <div class="wide"><label>TSDuck tsp path (blank finds it)<input data-k="tsp" placeholder="C:\Program Files\TSDuck\bin\tsp.exe"></label></div>
         <div><label>Uplink budget Mb/s (0 = off)<input data-k="uplink_mbps" type="number" step="0.1" min="0"></label></div>
 
       </div>
@@ -148,6 +149,7 @@ function fmtMedia(m) {
     let lay = (m.audio.layout || "").replace(/\(.*\)/, "");
     parts.push(`${CODEC[m.audio.codec] || m.audio.codec.toUpperCase()} ${lay}`.trim());
   }
+  if (m.programmes > 1) parts.push(`${m.programmes} programmes`);
   return parts.join(" · ");
 }
 function fmtRate(r) {
@@ -267,7 +269,8 @@ async function refresh() {
     $("#cards").innerHTML = card(st.input, true) + st.outputs.map(o => card(o, false)).join("");
     for (const k of openLogs) loadLog(k);
     const sn = st.snmp || {};
-    const snmpTxt = !sn.enabled ? "" : sn.error ? ` · <span style="color:#e5484d">SNMP: ${esc(sn.error)}</span>` : ` · SNMP :${sn.port}`;
+    const tsTxt = st.tsduck === false ? ` · <span style="color:#f59e0b">TSDuck not found: SRT copies are repackaged (one programme, no EPG). Run the installer.</span>` : "";
+    const snmpTxt = tsTxt + (!sn.enabled ? "" : sn.error ? ` · <span style="color:#e5484d">SNMP: ${esc(sn.error)}</span>` : ` · SNMP :${sn.port}`);
     if (!updating && Date.now() > msgUntil) $("#foot").innerHTML = `Lynx-Edge v${esc(st.version)} · G8YTZ${snmpTxt} · updated ${new Date().toLocaleTimeString("en-GB")}` +
       ` · <a href="#" onclick="checkUpdate(true);return false">check for updates</a>`;
   } catch (e) {

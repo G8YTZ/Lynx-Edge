@@ -3,6 +3,7 @@
   "http_host": "0.0.0.0",
   "http_port": 8081,
   "ffmpeg": "",
+  "tsp": "",
   "snmp": {
     "enabled": false,
     "port": 161,

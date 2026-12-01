@@ -4,6 +4,7 @@
   Installs or updates Lynx-Edge as a Windows service that starts at boot:
     - Python packages (FastAPI, uvicorn), installing Python 3.12 if none is found
     - ffmpeg with SRT and Quick Sync (gyan.dev full build) if a suitable one isn't found
+    - TSDuck, for SRT copies exactly as transmitted (both programmes, EPG, NIT, time)
     - NSSM, to run Lynx-Edge as a service (LocalSystem, automatic start, restart on exit)
     - Windows Firewall rules for the web GUI and the SRT tap
   Safe to run again: it updates the program files and keeps your lynx_edge_config.json.
@@ -196,6 +197,45 @@ Ok "Using $ffmpeg"
 $encoders = N $ffmpeg -hide_banner -encoders
 if ($encoders -match "h264_qsv") { Ok "Quick Sync encoders available" }
 else { Warn "No Quick Sync (h264_qsv) in this ffmpeg: choose 'H.264 software' for RTMP outputs" }
+
+# ------------------------------------------------------------------ TSDuck
+# The SRT copies go through TSDuck bit for bit (both programmes, the EPG, NIT
+# and time). Without it Lynx-Edge still runs, but ffmpeg repackages the copies.
+Step "TSDuck"
+function Test-Tsp($p) {
+    if (-not $p -or -not (Test-Path $p)) { return $false }
+    return ((N $p --version) -match "TSDuck")
+}
+$tsp = $null
+$tspCands = @($cfg.tsp, "C:\Program Files\TSDuck\bin\tsp.exe")
+$cmd = Get-Command tsp.exe -ErrorAction SilentlyContinue
+if ($cmd) { $tspCands += $cmd.Source }
+foreach ($c in $tspCands) { if (Test-Tsp $c) { $tsp = $c; break } }
+if (-not $tsp) {
+    $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if ($winget) {
+        N $winget.Source install --id TSDuck.TSDuck -e --silent --accept-package-agreements --accept-source-agreements | Out-Null
+    }
+    if (Test-Tsp "C:\Program Files\TSDuck\bin\tsp.exe") { $tsp = "C:\Program Files\TSDuck\bin\tsp.exe" }
+}
+if (-not $tsp) {
+    try {
+        $rel = Invoke-RestMethod "https://api.github.com/repos/tsduck/tsduck/releases/latest" -Headers @{ "User-Agent" = "Lynx-Edge" }
+        $asset = $rel.assets | Where-Object { $_.name -match '^TSDuck-Win64-[\d.-]+\.exe$' } | Select-Object -First 1
+        if ($asset) {
+            $exe = Join-Path $env:TEMP $asset.name
+            Invoke-WebRequest $asset.browser_download_url -OutFile $exe
+            Start-Process $exe -ArgumentList "/S" -Wait
+            if (Test-Tsp "C:\Program Files\TSDuck\bin\tsp.exe") { $tsp = "C:\Program Files\TSDuck\bin\tsp.exe" }
+        }
+    } catch { }
+}
+if ($tsp) {
+    Ok "Using $tsp"
+    Set-Prop $cfg "tsp" $tsp
+} else {
+    Warn "TSDuck could not be installed: SRT copies will be repackaged by ffmpeg (one programme, no EPG). Install it from https://tsduck.io and run this again."
+}
 
 # ------------------------------------------------------------------ write config
 Set-Prop $cfg "ffmpeg" $ffmpeg
