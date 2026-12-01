@@ -141,7 +141,7 @@ function fmtRes(v) {
   const fps = v.fps ? (+v.fps % 1 ? (+v.fps).toFixed(2) : Math.round(+v.fps)) : "";
   return `${p}${fps}`;
 }
-function fmtMedia(m) {
+function fmtMedia(m, short) {
   if (!m) return "";
   const parts = [];
   if (m.video) parts.push(`${CODEC[m.video.codec] || m.video.codec.toUpperCase()} ${fmtRes(m.video)}`.trim());
@@ -149,7 +149,7 @@ function fmtMedia(m) {
     let lay = (m.audio.layout || "").replace(/\(.*\)/, "");
     parts.push(`${CODEC[m.audio.codec] || m.audio.codec.toUpperCase()} ${lay}`.trim());
   }
-  if (m.programmes > 1) parts.push(`${m.programmes} programmes`);
+  if (m.programmes > 1) parts.push(short ? `${m.programmes} prog.` : `${m.programmes} programmes`);
   return parts.join(" · ");
 }
 function fmtRate(r) {
@@ -205,14 +205,14 @@ function drawDiagram(st) {
             `SRT :${inp.port}, ${inp.latency_ms} ms`, inp.state !== "live");
   s += box(300, midY - 56, 260, 112, st.edge_label || "Lynx-Edge",
            `Ingest: ${inp.mode} :${inp.port}  ·  GUI :${st.http_port}`,
-           inp.state === "live" ? (fmtMedia(inp.media.in) || "receiving") : "no signal", ic);
+           inp.state === "live" ? (fmtMedia(inp.media.in, true) || "receiving") : "no signal", ic);
   s += `<text x="430" y="${midY + 46}" fill="${ic}" font-size="12" font-weight="700" text-anchor="middle">${inp.state.toUpperCase()}</text>`;
   outs.forEach((o, i) => {
     const y = 20 + i * rowH + rowH / 2 - (n * rowH - (H - 40)) / 2;
     const c = COL[o.state];
     s += wire(560, midY, 620, y, c, "", o.state !== "live");
     s += box(620, y - 36, 220, 72, o.name, `${o.engine || "ffmpeg"} ← udp 127.0.0.1:${o.fan_port}`,
-             fmtMedia(o.media.out) || o.detail, c);
+             fmtMedia(o.media.out, true) || o.detail, c);
     s += wire(840, y, 900, y, c, o.bitrate ? fmtRate(o.bitrate) : "", o.state !== "live");
     const st2 = (o.mode === "listener" && o.state === "waiting") ? "WAITING FOR VIEWER" : o.state.toUpperCase();
     s += box(900, y - 36, 210, 72, o.type === "rtmp" ? "RTMP" : (o.mode === "listener" ? "SRT listener" : "SRT"),
