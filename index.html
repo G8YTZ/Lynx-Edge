@@ -211,7 +211,7 @@ function drawDiagram(st) {
     const y = 20 + i * rowH + rowH / 2 - (n * rowH - (H - 40)) / 2;
     const c = COL[o.state];
     s += wire(560, midY, 620, y, c, "", o.state !== "live");
-    s += box(620, y - 36, 220, 72, o.name, `ffmpeg ← udp 127.0.0.1:${o.fan_port}`,
+    s += box(620, y - 36, 220, 72, o.name, `${o.engine || "ffmpeg"} ← udp 127.0.0.1:${o.fan_port}`,
              fmtMedia(o.media.out) || o.detail, c);
     s += wire(840, y, 900, y, c, o.bitrate ? fmtRate(o.bitrate) : "", o.state !== "live");
     const st2 = (o.mode === "listener" && o.state === "waiting") ? "WAITING FOR VIEWER" : o.state.toUpperCase();

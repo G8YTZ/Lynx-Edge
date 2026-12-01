@@ -34,7 +34,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -150,7 +150,7 @@ def tsp_bin():
     return p or None
 
 
-TSP_RATE = ["-P", "bitrate_monitor", "--periodic-bitrate", "1", "--time-interval", "1"]
+TSP_RATE = ["-P", "bitrate_monitor", "--periodic-bitrate", "1", "--time-interval", "1", "--min", "0"]
 
 
 def tsp_srt_args(mode, host, port, latency_ms, passphrase="", streamid="") -> list:
@@ -447,7 +447,8 @@ class Supervised:
                 t = TSP_RATE_RE.search(line)
                 if t:
                     bps = int(t.group(1).replace(",", ""))
-                    self.stats = {"bitrate": f"{bps / 1000:.1f}kbits/s", "updated": time.time()}
+                    if bps:                          # 0: running, but nothing flowing (no viewer yet)
+                        self.stats = {"bitrate": f"{bps / 1000:.1f}kbits/s", "updated": time.time()}
                     continue
                 if "speed=" in line and ("bitrate=" in line or "time=" in line):
                     st = dict(re.findall(r"(\w+)=\s*(\S+)", line))
@@ -1130,6 +1131,7 @@ def api_status():
                       target=redact(o["url"]) if o["type"] == "rtmp"
                       else (f"listening on :{o['port']}" if o.get("mode") == "listener"
                             else f"{o['host']}:{o['port']}"))
+            st["engine"] = "TSDuck" if tsp_copy(o) else "ffmpeg"
             if tsp_copy(o):
                 st["media"] = {"in": sm, "out": sm if st["state"] == "live" else {}}
             outs.append(st)
