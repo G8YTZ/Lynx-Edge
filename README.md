@@ -4,7 +4,7 @@
 
 Part of the Lynx family of amateur DATV tools by G8YTZ.
 
-![Lynx-Edge dashboard: live signal flow from the Lynx-Tx tap to BATC, a club edge server and a shack monitor](docs/dashboard.png)
+![Lynx-Edge dashboard at GB3JT: the Lynx-Tx tap in, two programmes, out to BATC by RTMP and an SRT copy as transmitted](docs/dashboard.png)
 
 ```
 Lynx-Tx --SRT--> TSDuck ingest --> fan-out --+--> ffmpeg  RTMP H.264 1080p --> BATC
