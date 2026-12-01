@@ -1,0 +1,234 @@
+# Lynx-Edge: Home Assistant dashboard section
+# ============================================================================
+# One section (a column) for a "Sections" dashboard view: the Lynx-Edge tiles
+# and graphs, as on GB3JT's Lynx-Tx page. It uses the sensors in
+# lynx_edge_configuration.yaml, so add those first and restart Home Assistant.
+#
+# To add it: open the view, Edit dashboard, then the view's YAML (or Raw
+# configuration editor), and paste this under the view's "sections:" key,
+# lined up with the other sections. Or start a new view with:
+#     type: sections
+#     max_columns: 3
+#     title: Lynx-Edge
+#     sections:
+#       (this section here)
+#
+# Callsign: search and replace gb3oo with yours in lower case, as in the
+# other two files. Tiles: green Live, amber Waiting or Retrying, red Stopped
+# or no reply. "SRT out" is output 2 in the sensors file: rename or remove the
+# tiles to match your own outputs.
+# ============================================================================
+
+- type: grid
+  cards:
+  - type: heading
+    heading: Lynx-Edge
+    icon: mdi:access-point-network
+  - type: tile
+    entity: sensor.gb3oo_edge_input
+    name: Input from Tx
+    icon: mdi:import
+    color: green
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_input
+      state: Live
+  - type: tile
+    entity: sensor.gb3oo_edge_input
+    name: Input from Tx
+    icon: mdi:import
+    color: amber
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_input
+      state:
+      - Waiting
+      - Retrying
+  - type: tile
+    entity: sensor.gb3oo_edge_input
+    name: Input from Tx
+    icon: mdi:import
+    color: red
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_input
+      state_not:
+      - Live
+      - Waiting
+      - Retrying
+  - type: tile
+    entity: sensor.gb3oo_edge_batc
+    name: BATC
+    icon: mdi:youtube-tv
+    color: green
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_batc
+      state: Live
+  - type: tile
+    entity: sensor.gb3oo_edge_batc
+    name: BATC
+    icon: mdi:youtube-tv
+    color: amber
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_batc
+      state:
+      - Waiting
+      - Retrying
+  - type: tile
+    entity: sensor.gb3oo_edge_batc
+    name: BATC
+    icon: mdi:youtube-tv
+    color: red
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_batc
+      state_not:
+      - Live
+      - Waiting
+      - Retrying
+  - type: tile
+    entity: sensor.gb3oo_edge_srt
+    name: SRT out
+    icon: mdi:export
+    color: green
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_srt
+      state: Live
+  - type: tile
+    entity: sensor.gb3oo_edge_srt
+    name: SRT out
+    icon: mdi:export
+    color: amber
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_srt
+      state:
+      - Waiting
+      - Retrying
+  - type: tile
+    entity: sensor.gb3oo_edge_srt
+    name: SRT out
+    icon: mdi:export
+    color: red
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_srt
+      state_not:
+      - Live
+      - Waiting
+      - Retrying
+  - type: tile
+    entity: sensor.gb3oo_edge_outputs_down
+    name: Outputs down
+    icon: mdi:alert-circle-outline
+    color: green
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_outputs_down
+      state: '0'
+  - type: tile
+    entity: sensor.gb3oo_edge_outputs_down
+    name: Outputs down
+    icon: mdi:alert-circle-outline
+    color: red
+    grid_options:
+      columns: 4
+    visibility:
+    - condition: state
+      entity: sensor.gb3oo_edge_outputs_down
+      state_not: '0'
+  - type: tile
+    entity: sensor.gb3oo_edge_outputs_live
+    name: Outputs live
+    icon: mdi:check-network-outline
+    grid_options:
+      columns: 4
+  - type: tile
+    entity: sensor.gb3oo_edge_input_rate
+    name: Data in
+    icon: mdi:download-network
+    grid_options:
+      columns: 4
+  - type: tile
+    entity: sensor.gb3oo_edge_output_rate
+    name: Data out
+    icon: mdi:upload-network
+    grid_options:
+      columns: 4
+  - type: tile
+    entity: sensor.gb3oo_edge_batc_rate
+    name: BATC rate
+    icon: mdi:speedometer
+    grid_options:
+      columns: 4
+  - type: tile
+    entity: sensor.gb3oo_edge_srt_rate
+    name: SRT rate
+    icon: mdi:speedometer
+    grid_options:
+      columns: 4
+  - type: tile
+    entity: sensor.gb3oo_edge_disk_free
+    name: Free space
+    icon: mdi:harddisk
+    grid_options:
+      columns: 4
+  - type: tile
+    entity: sensor.gb3oo_edge_uptime
+    name: Edge uptime
+    icon: mdi:timer-outline
+    grid_options:
+      columns: 4
+  - type: tile
+    entity: sensor.gb3oo_edge_version
+    name: Version
+    icon: mdi:tag-outline
+    grid_options:
+      columns: 4
+  - type: history-graph
+    grid_options:
+      columns: full
+      rows: 4
+    entities:
+    - entity: sensor.gb3oo_edge_input
+      name: Input
+    - entity: sensor.gb3oo_edge_batc
+      name: BATC
+    - entity: sensor.gb3oo_edge_srt
+      name: SRT out
+    title: Lynx-Edge, last 24 hours
+    hours_to_show: 24
+  - type: history-graph
+    grid_options:
+      columns: full
+      rows: 4
+    entities:
+    - entity: sensor.gb3oo_edge_input_rate
+      name: Data in
+    - entity: sensor.gb3oo_edge_output_rate
+      name: Data out
+    title: Lynx-Edge data, last 24 hours
+    hours_to_show: 24

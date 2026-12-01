@@ -133,7 +133,29 @@ Try it from any machine with Net-SNMP:
 snmpwalk -v2c -c public -On <edge-box> .1.3.6.1.4.1.8072.9999.1.4
 ```
 
-For Home Assistant, [`docs/home-assistant/lynx_edge_configuration.yaml`](docs/home-assistant/lynx_edge_configuration.yaml) has ready-made sensors, the states in words, and an "output down" alarm.
+### Home Assistant
+
+Three ready-made files in [`docs/home-assistant/`](docs/home-assistant/), from GB3JT's working set-up, so they're tested rather than written for the README:
+
+| File | What it is | Where it goes |
+|---|---|---|
+| [`lynx_edge_configuration.yaml`](docs/home-assistant/lynx_edge_configuration.yaml) | The SNMP sensors, and every state in words for the tiles and alarms | Merged into `configuration.yaml` |
+| [`lynx_edge_dashboard.yaml`](docs/home-assistant/lynx_edge_dashboard.yaml) | A dashboard section: input, BATC and SRT tiles coloured by state, data rates, free space, and 24-hour graphs | A section of a Sections view |
+| [`lynx_edge_alarms.yaml`](docs/home-assistant/lynx_edge_alarms.yaml) | Alarms: an output down, no input from Lynx-Tx, Lynx-Edge not answering, disk nearly full | `automations.yaml` |
+
+To use them:
+
+- **Your callsign:** Search and replace across all three files, matching case: `GB3OO` to yours in capitals, `gb3oo` in lower case. The entity IDs come from the names, and all three files must agree.
+- **Your edge box:** Its address replaces `192.168.40.103` (every `CHANGE-ME`).
+- **Your outputs:** The output sensors use the output's position on the Config page (BATC 1, SRT 2 in the example). Reorder the outputs and you change the numbers.
+- **Merge, don't paste:** If `configuration.yaml` already has `sensor:` or `template:`, add the entries under the existing key.
+- **Then:** Developer tools, YAML, Check configuration, and Settings, System, Restart. SNMP sensors only load when Home Assistant starts.
+
+### The MIB
+
+[`mibs/LYNX-MIB.txt`](mibs/LYNX-MIB.txt) is the Lynx family's one MIB: Lynx-Tx (`.1`), Lynx-Rx (`.2`, reserved), Lynx Deck (`.3`) and Lynx-Edge (`.4`). The master copy lives in [Lynx-DATV-Tx](https://github.com/G8YTZ/Lynx-DATV-Tx), with a family table in its Monitoring Guide. Load it into an SNMP browser to see the names; Home Assistant needs only the numbers.
+
+The branch is Net-SNMP's test branch (`.1.3.6.1.4.1.8072.9999`) until the repeater group has its own Private Enterprise Number from IANA.
 
 ## Limits
 

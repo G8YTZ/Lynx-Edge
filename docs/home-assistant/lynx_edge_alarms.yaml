@@ -1,0 +1,59 @@
+# Lynx-Edge: Home Assistant alarms
+# ============================================================================
+# Automations for automations.yaml (or paste each one into a new automation's
+# YAML editor). They use the sensors in lynx_edge_configuration.yaml.
+#
+# CHANGE-ME: notify.notify to your own notify service (your phone's, say:
+# notify.mobile_app_<phone>), and gb3oo to your callsign in lower case.
+# ============================================================================
+
+- alias: "GB3OO Edge: an output is down"
+  description: "An enabled output has not been live for 2 minutes."
+  trigger:
+    - platform: numeric_state
+      entity_id: sensor.gb3oo_edge_outputs_down
+      above: 0
+      for: "00:02:00"
+  action:
+    - service: notify.notify              # CHANGE-ME
+      data:
+        title: "Lynx-Edge"
+        message: "{{ states('sensor.gb3oo_edge_outputs_down') }} output(s) down"
+
+- alias: "GB3OO Edge: no input from the transmitter"
+  description: "The SRT tap from Lynx-Tx has not been live for 2 minutes."
+  trigger:
+    - platform: state
+      entity_id: sensor.gb3oo_edge_input
+      not_to: Live
+      for: "00:02:00"
+  action:
+    - service: notify.notify              # CHANGE-ME
+      data:
+        title: "Lynx-Edge"
+        message: "No input from Lynx-Tx: {{ states('sensor.gb3oo_edge_input') }}"
+
+- alias: "GB3OO Edge: not answering"
+  description: "Lynx-Edge has not answered SNMP for 5 minutes (box off, or the agent off)."
+  trigger:
+    - platform: state
+      entity_id: sensor.gb3oo_edge_input
+      to: "No reply"
+      for: "00:05:00"
+  action:
+    - service: notify.notify              # CHANGE-ME
+      data:
+        title: "Lynx-Edge"
+        message: "Lynx-Edge is not answering"
+
+- alias: "GB3OO Edge: disk nearly full"
+  description: "Less than 5 GB free on the edge box (for recordings, later)."
+  trigger:
+    - platform: numeric_state
+      entity_id: sensor.gb3oo_edge_disk_free
+      below: 5
+  action:
+    - service: notify.notify              # CHANGE-ME
+      data:
+        title: "Lynx-Edge"
+        message: "Only {{ states('sensor.gb3oo_edge_disk_free') }} GB free on the edge box"

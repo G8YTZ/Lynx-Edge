@@ -2,7 +2,8 @@
 # ============================================================================
 # Lynx-Edge over SNMP, in the same style as Lynx-Tx's
 # docs/home-assistant/lynx_tx_configuration.yaml. Copy the sections you need
-# into your own configuration.yaml.
+# into your own configuration.yaml. The page is lynx_edge_dashboard.yaml and
+# the alarms lynx_edge_alarms.yaml, all three using the same entity names.
 #
 # First switch the agent on: Lynx-Edge, Config, Monitoring (SNMP), On.
 #
@@ -120,6 +121,24 @@ sensor:
     value_template: "{{ (value | int / 1000) | round(2) }}"
     scan_interval: 10
 
+  - platform: snmp
+    name: GB3OO Edge SRT State
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.20.1.5.2
+    version: 2c
+    community: public
+    scan_interval: 10
+
+  - platform: snmp
+    name: GB3OO Edge SRT Rate
+    host: 192.168.40.103        # CHANGE-ME
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.20.1.6.2
+    version: 2c
+    community: public
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+    scan_interval: 10
+
 template:
   - sensor:
       # Every state in words, for the tiles and alarms.
@@ -135,15 +154,8 @@ template:
           {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
              .get(states('sensor.gb3oo_edge_batc_state'), 'No reply') }}
 
-# An alarm to add to your automations (adjust the notify service):
-#
-# - alias: "GB3OO Edge: an output is down"
-#   trigger:
-#     - platform: numeric_state
-#       entity_id: sensor.gb3oo_edge_outputs_down
-#       above: 0
-#       for: "00:02:00"
-#   action:
-#     - service: notify.notify            # CHANGE-ME
-#       data:
-#         message: "Lynx-Edge: {{ states('sensor.gb3oo_edge_outputs_down') }} output(s) down"
+      - name: "GB3OO Edge SRT"
+        unique_id: gb3oo_edge_srt
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
+             .get(states('sensor.gb3oo_edge_srt_state'), 'No reply') }}
