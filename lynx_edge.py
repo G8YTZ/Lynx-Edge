@@ -34,7 +34,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.11.0"
+VERSION = "0.11.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -291,7 +291,15 @@ def output_cmd(oid: str) -> list:
     if v == "copy" and o["type"] == "srt":
         cmd += ["-map", "0:v?", "-map", "0:a?", "-c", "copy"]   # as transmitted
     else:
-        cmd += ["-map", "0:v:0", "-map", "0:a:0?"]
+        # The FIRST programme's picture and sound. With two programmes, "0:v:0"
+        # is whichever video ffmpeg happens to list first, and that can be
+        # programme 2 (Lynx-Tx's carousel of stills): BATC then got the
+        # stills' picture size and almost nothing else, and showed nothing.
+        prog = min(meter.programs) if meter and meter.programs else None
+        if prog:
+            cmd += ["-map", f"0:p:{prog}:v:0", "-map", f"0:p:{prog}:a:0?"]
+        else:
+            cmd += ["-map", "0:v:0", "-map", "0:a:0?"]
         cmd += video_args(o, v)
         if o["type"] == "rtmp":
             cmd += ["-c:a", "aac", "-b:a", f"{int(o.get('audio_bitrate_k', 128))}k",
