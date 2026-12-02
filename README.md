@@ -17,9 +17,10 @@ Lynx-Tx --SRT--> TSDuck ingest --> fan-out --+--> ffmpeg  RTMP H.264 1080p --> B
 - **Ingest:** Listens for the Lynx-Tx SRT tap (or calls it) and takes the stream in untouched, with TSDuck.
 - **Independent outputs:** Every output runs in its own process. If BATC drops, nothing else notices, and each output retries on its own.
 - **RTMP outputs:** H.264 on Intel Quick Sync (decode, scale and encode all on the GPU), software x264, or H.265 copy for Enhanced RTMP. AAC stereo sound, mixed down from 5.1 when needed.
-- **SRT outputs:** Copy, bit for bit as transmitted: both programmes, 5.1 sound, the programme guide (EPG), the NIT and the time, sent by TSDuck. Or re-encode to H.265 or H.264 at a lower resolution and bitrate (programme 1; sound passed through).
+- **SRT outputs:** Copy, bit for bit as transmitted: both programmes, 5.1 sound, the programme guide (EPG), the NIT and the time, sent by TSDuck. Or re-encode to H.265 or H.264 at a lower resolution and bitrate (one programme; sound passed through).
 - **Caller or listener:** An SRT output either dials out to a server, or listens so a viewer (VLC, the Lynx Apple TV app) can dial in.
 - **Resolution:** 2160p, 1080p or 720p, down-scaling only.
+- **Programme choice:** Each re-encoding output (BATC, or an H.264/H.265 SRT feed) takes one programme. Config's **Programme** menu lists those in the stream by name (for example "1: GB3JT" and "2: GB3JT 4K"); Automatic takes the first. If the chosen programme leaves the stream (the carousel switched off), the output falls back to the first and says so in its log.
 - **Follows the source:** Lynx-Edge reads the stream's programme tables. When the transmitted format changes (AAC to AC-3, or a second programme appearing), the re-encoding outputs restart themselves to match; the copies just carry on.
 - **Dashboard:** A live diagram of every port and leg, coloured by state, with codec, resolution, sound format, bitrate and speed for each.
 - **Data line:** Total in and out, measured live, against an optional uplink budget set in Config.

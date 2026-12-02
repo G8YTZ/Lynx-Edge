@@ -34,7 +34,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.11.1"
+VERSION = "0.12.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -112,6 +112,8 @@ def validate(data: dict) -> None:
                 raise ValueError(f"{o.get('name', oid)}: resolution must be source, 2160, 1080 or 720")
         else:
             raise ValueError(f"{o.get('name', oid)}: type must be rtmp or srt")
+        if not 0 <= int(o.get("programme", 0) or 0) <= 65535:
+            raise ValueError(f"{o.get('name', oid)}: programme must be 0 (automatic) to 65535")
     sn = data.get("snmp") or {}
     if sn:
         if not 1 <= int(sn.get("port", 161)) <= 65535:
@@ -265,6 +267,19 @@ def tsp_copy(o: dict) -> bool:
     return o["type"] == "srt" and effective_video(o) == "copy" and tsp_bin() is not None
 
 
+def chosen_programme(o: dict):
+    """The programme number a re-encoding output takes: the one chosen in
+    Config if the stream carries it, else the first (lowest) in the PAT.
+    None before the stream's tables have been read."""
+    progs = meter.programs if meter else {}
+    want = int(o.get("programme", 0) or 0)
+    if want and want in progs:
+        return want
+    if want and progs and o["id"] in outputs:
+        outputs[o["id"]].add_log(f"programme {want} is not in the stream: taking programme {min(progs)}")
+    return min(progs) if progs else None
+
+
 def output_cmd(oid: str) -> list:
     o = find_output(oid)
     if tsp_copy(o):
@@ -295,7 +310,7 @@ def output_cmd(oid: str) -> list:
         # is whichever video ffmpeg happens to list first, and that can be
         # programme 2 (Lynx-Tx's carousel of stills): BATC then got the
         # stills' picture size and almost nothing else, and showed nothing.
-        prog = min(meter.programs) if meter and meter.programs else None
+        prog = chosen_programme(o)
         if prog:
             cmd += ["-map", f"0:p:{prog}:v:0", "-map", f"0:p:{prog}:a:0?"]
         else:
@@ -531,6 +546,7 @@ class Fanout:
     def _reset(self) -> None:
         """Relearn the PAT and PMTs (after a gap), but remember what we had."""
         self.pmt_pids, self.programs, self.signature = {}, {}, None
+        self.names = {}
         self.settle_until = time.time() + self.SETTLE_S
 
     def set_targets(self, ports) -> None:
@@ -593,7 +609,7 @@ class Fanout:
             if pkt[0] != 0x47 or not pkt[1] & 0x40:
                 continue
             pid = ((pkt[1] & 0x1F) << 8) | pkt[2]
-            if pid != 0 and pid not in self.pmt_pids:
+            if pid not in (0, 0x11) and pid not in self.pmt_pids:
                 continue
             afc = (pkt[3] >> 4) & 3
             if not afc & 1:
@@ -620,6 +636,8 @@ class Fanout:
                     self.pmt_pids = pmts
                     self.programs = {p: v for p, v in self.programs.items() if p in pmts.values()}
                     self._update()
+            elif pid == 0x11 and tid == 0x42:
+                self._sdt(sec, end)
             elif tid == 0x02:
                 prog = (sec[3] << 8) | sec[4]
                 j = 12 + (((sec[10] & 0x0F) << 8) | sec[11])
@@ -639,6 +657,36 @@ class Fanout:
                 if self.programs.get(prog) != tuple(streams):
                     self.programs[prog] = tuple(streams)
                     self._update()
+
+    def _sdt(self, sec: bytes, end: int) -> None:
+        """Service names from the SDT (actual TS), for the Programme menus."""
+        j = 11
+        while j + 5 <= end:
+            sid = (sec[j] << 8) | sec[j + 1]
+            dl = ((sec[j + 3] & 0x0F) << 8) | sec[j + 4]
+            d, k = sec[j + 5:min(j + 5 + dl, end)], 0
+            while k + 2 <= len(d):
+                tag, ln = d[k], d[k + 1]
+                if tag == 0x48 and k + 4 <= len(d):
+                    pl = d[k + 3]
+                    q = k + 4 + pl
+                    if q < len(d):
+                        raw = d[q + 1:q + 1 + d[q]]
+                        if raw[:1] and raw[0] < 0x20:
+                            raw = raw[1:]           # character-table byte
+                        self.names[sid] = raw.decode("latin-1", "replace").strip()
+                k += 2 + ln
+            j += 5 + dl
+
+    def program_list(self) -> list:
+        """Each programme: number, service name and codecs, lowest first."""
+        out = []
+        for p in sorted(self.programs):
+            v = next((c for st, _, c in self.programs[p] if c in VIDEO_TYPES.values()), None)
+            a = next((c for st, _, c in self.programs[p]
+                      if c in AUDIO_TYPES.values() or c in AUDIO_DESCRIPTORS.values()), None)
+            out.append({"number": p, "name": self.names.get(p, ""), "video": v, "audio": a})
+        return out
 
     def _update(self) -> None:
         self.signature = tuple(sorted((p, tuple((st, pid) for st, pid, _ in v))
@@ -1180,7 +1228,8 @@ def api_status():
                 "uplink_mbps": float(cfg.get("uplink_mbps", 0) or 0)}
     return {"version": VERSION, "input": inp, "outputs": outs, "data": data,
             "edge_label": cfg.get("edge_label", "Lynx-Edge"),
-            "http_port": cfg.get("http_port", 8081), "snmp": snmp_status(), "tsduck": tsp}
+            "http_port": cfg.get("http_port", 8081), "snmp": snmp_status(), "tsduck": tsp,
+            "programmes": meter.program_list() if meter else []}
 
 
 @app.get("/api/config")

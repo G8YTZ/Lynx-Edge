@@ -161,7 +161,7 @@ function fmtRate(r) {
 }
 const COL = {live:"#22c55e", waiting:"#f59e0b", retrying:"#ef4444", stopped:"#5b5b66"};
 const openLogs = new Set();
-let cfg = null;
+let cfg = null, progs = [];
 
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
@@ -263,6 +263,7 @@ function drawData(d) {
 async function refresh() {
   try {
     const st = await api("/api/status");
+    progs = st.programmes || [];
     $("#edgeLabel").textContent = st.edge_label || "";
     drawDiagram(st);
     if (st.data) drawData(st.data);
@@ -301,6 +302,7 @@ async function loadLog(k) {
 const OUT_FIELDS = {
   rtmp: [["name","Name"],["id","ID (used by Companion URLs)"],["url","RTMP URL including stream key","password"],
          ["video","Video","select:h264_qsv=H.264 Quick Sync (Intel GPU)|libx264=H.264 software|copy=Copy H.265 (Enhanced RTMP only)"],
+         ["programme","Programme","prog"],
          ["scale","Output resolution (16:9)","select:source=Same as source|2160=2160p UHD|1080=1080p|720=720p"],
          ["video_bitrate_k","Video kb/s","number"],["audio_bitrate_k","AAC kb/s","number"],["gop","GOP frames","number"],
          ["extra_args","Extra ffmpeg args","wide"]],
@@ -310,6 +312,7 @@ const OUT_FIELDS = {
          ["latency_ms","Latency ms","number"],["passphrase","Passphrase (10 to 79 chars)","password"],
          ["streamid","Stream ID"],
          ["video","Video","select:copy=Copy (as transmitted)|hevc_qsv=H.265 Quick Sync (Intel GPU)|h264_qsv=H.264 Quick Sync (Intel GPU)|libx264=H.264 software"],
+         ["programme","Programme (re-encode only)","prog"],
          ["scale","Output resolution (16:9, re-encode only)","select:source=Same as source|2160=2160p UHD|1080=1080p|720=720p"],
          ["video_bitrate_k","Video kb/s (re-encode only)","number"],["gop","GOP frames","number"],
          ["extra_args","Extra ffmpeg args","wide"]]
@@ -335,7 +338,15 @@ function drawOutCfg() {
     const fields = OUT_FIELDS[o.type].map(([k, lab, kind = ""]) => {
       const v = esc(o[k] ?? "");
       let inp;
-      if (kind.startsWith("select:")) {
+      if (kind === "prog") {
+        const cur = Number(o[k] || 0);
+        const opts = [[0, "Automatic (the first programme)"]].concat(progs.map(p =>
+          [p.number, `${p.number}: ${p.name || "Programme " + p.number}` +
+            (p.video ? ` (${p.video.toUpperCase()}${p.audio ? " + " + p.audio.toUpperCase() : ", no sound"})` : "")]));
+        if (cur && !progs.some(p => p.number === cur)) opts.push([cur, `${cur} (not in the stream now)`]);
+        inp = `<select data-o="${i}" data-f="${k}" data-num="1">` + opts.map(([val, txt]) =>
+          `<option value="${val}" ${val === cur ? "selected" : ""}>${esc(txt)}</option>`).join("") + "</select>";
+      } else if (kind.startsWith("select:")) {
         inp = `<select data-o="${i}" data-f="${k}">` + kind.slice(7).split("|").map(p => {
           const [val, txt] = p.split("=");
           return `<option value="${val}" ${o[k] === val ? "selected" : ""}>${txt}</option>`;
@@ -368,6 +379,8 @@ function applyGrey(i) {
   const copy = video.value === "copy";
   const autoCopy = type === "srt" && video.value === "hevc_qsv" && scale && scale.value === "source";
   if (scale) scale.disabled = copy;
+  const prog = q("programme");
+  if (prog) prog.disabled = type === "srt" && (copy || autoCopy);
   ["video_bitrate_k", "gop"].forEach(f => { const el = q(f); if (el) el.disabled = copy || autoCopy; });
   const mode = q("mode"), host = q("host");
   const listen = mode && mode.value === "listener";
@@ -375,7 +388,7 @@ function applyGrey(i) {
   const note = document.getElementById("note-" + i);
   const ip = location.hostname, port = (q("port") || {}).value;
   const listenNote = listen ? ` Listener: viewers open srt://${ip}:${port} (one viewer at a time).` : "";
-  note.textContent = (copy ? "Copy: the stream goes out exactly as transmitted, so resolution, bitrate and GOP don't apply."
+  note.textContent = (copy ? "Copy: the stream goes out exactly as transmitted, every programme included, so programme, resolution, bitrate and GOP don't apply."
     : autoCopy ? "Same as source in H.265: no point re-encoding, so this output copies the stream as transmitted."
     : "") + listenNote;
 }
@@ -386,7 +399,7 @@ function collect() {
   });
   document.querySelectorAll("#outCfg [data-o]").forEach(el => {
     const o = cfg.outputs[+el.dataset.o];
-    o[el.dataset.f] = el.type === "checkbox" ? el.checked : el.type === "number" ? Number(el.value) : el.value;
+    o[el.dataset.f] = el.type === "checkbox" ? el.checked : (el.type === "number" || el.dataset.num) ? Number(el.value) : el.value;
   });
 }
 
