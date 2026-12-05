@@ -215,7 +215,22 @@ function fmtUp(s) {
 
 /* ---------- diagram ---------- */
 function drawDiagram(st) {
-  const outs = st.outputs, n = Math.max(outs.length, 1);
+  const outs = st.outputs.slice(), pv = st.hub;
+  if (pv && pv.enabled) {
+    // public viewing as one more leg: fan-out -> hub -> viewers
+    const local = pv.streams.find(x => x.local), others = pv.streams.filter(x => !x.local);
+    const anyAir = pv.streams.some(x => x.on_air);
+    const state = pv.state !== "live" ? pv.state : (pv.viewers ? "live" : "waiting");
+    outs.push({hub: true, state, name: "Public viewing",
+      engine: "SRT hub", fan_port: local ? 10100 : null,
+      sub: pv.streams.length ? pv.streams.map(x => x.name + (x.on_air ? "" : " (off)")).join(" · ") : "no streams",
+      bitrate: pv.out_mbps ? (pv.out_mbps * 1000).toFixed(1) + "kbits/s" : "",
+      target: `:${pv.port}` + (others.length ? ` · ${others.length} from other repeaters` : ""),
+      st2: pv.state !== "live" ? pv.state.toUpperCase()
+        : `${pv.viewers} VIEWER${pv.viewers === 1 ? "" : "S"}${pv.max_viewers ? " OF " + pv.max_viewers : ""}`,
+      anyAir});
+  }
+  const n = Math.max(outs.length, 1);
   const rowH = 86, H = Math.max(200, n * rowH + 40), W = 1120;
   const midY = H / 2, inp = st.input;
   const box = (x, y, w, h, title, sub, sub2, colour) => `
@@ -242,6 +257,13 @@ function drawDiagram(st) {
     const y = 20 + i * rowH + rowH / 2 - (n * rowH - (H - 40)) / 2;
     const c = COL[o.state];
     s += wire(560, midY, 620, y, c, "", o.state !== "live");
+    if (o.hub) {
+      s += box(620, y - 36, 220, 72, o.name, o.fan_port ? `SRT hub ← udp 127.0.0.1:${o.fan_port}` : "SRT hub",
+               o.sub, c);
+      s += wire(840, y, 900, y, c, o.bitrate ? fmtRate(o.bitrate) : "", o.state !== "live");
+      s += box(900, y - 36, 210, 72, "SRT viewers", o.target, o.st2, c);
+      return;
+    }
     s += box(620, y - 36, 220, 72, o.name, `${o.engine || "ffmpeg"} ← udp 127.0.0.1:${o.fan_port}`,
              fmtMedia(o.media.out, true) || o.detail, c);
     s += wire(840, y, 900, y, c, o.bitrate ? fmtRate(o.bitrate) : "", o.state !== "live");
