@@ -9,6 +9,10 @@ Lynx-Edge: receives the Lynx-Tx SRT tap and fans it out to independent outputs.
 Without TSDuck it falls back to ffmpeg for the ingest and copies, which repackage the stream
 (one programme, no EPG): the footer says so.
 
+Public viewing: the built-in SRT hub (hub/lynx_srt_hub.c, Linux) serves many viewers on one
+port, packets untouched, and takes other repeaters' streams as publishers:
+  srt://HOST:8890?streamid=read:gb3jt
+
 Each output runs in its own ffmpeg process with automatic restart, so one failing
 destination never disturbs the others. Web GUI and API on http_port (default 8081; VLC has 8080).
 A read-only SNMP agent is built in (off by default): lynxEdge in mibs/LYNX-MIB.txt.
@@ -23,6 +27,7 @@ import subprocess
 import threading
 import time
 import io
+import ipaddress
 import urllib.parse
 import urllib.request
 import zipfile
@@ -34,7 +39,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.12.0"
+VERSION = "0.13.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -44,7 +49,13 @@ NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 UPDATE_VERSION_URL = "https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/lynx_edge.py"
 UPDATE_ZIP_URL = "https://github.com/G8YTZ/Lynx-Edge/archive/refs/heads/main.zip"
 UPDATE_FILES = ["lynx_edge.py", "index.html", "lynx_edge_config.example.json",
-                "README.md", "install.ps1", "install.sh", "start_lynx_edge.bat"]
+                "README.md", "install.ps1", "install.sh", "start_lynx_edge.bat",
+                "hub/lynx_srt_hub.c"]
+HUB_UDP_PORT = FANOUT_BASE_PORT + 99    # the fan-out feeds the hub's local stream here
+HUB_DIR = BASE / "hub"
+HUB_SRC = HUB_DIR / "lynx_srt_hub.c"
+HUB_BIN = HUB_DIR / "lynx-srt-hub"
+HUB_CONF = HUB_DIR / "hub.conf"
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
 lock = threading.RLock()
@@ -114,6 +125,7 @@ def validate(data: dict) -> None:
             raise ValueError(f"{o.get('name', oid)}: type must be rtmp or srt")
         if not 0 <= int(o.get("programme", 0) or 0) <= 65535:
             raise ValueError(f"{o.get('name', oid)}: programme must be 0 (automatic) to 65535")
+    validate_hub(data.get("hub") or {})
     sn = data.get("snmp") or {}
     if sn:
         if not 1 <= int(sn.get("port", 161)) <= 65535:
@@ -122,6 +134,35 @@ def validate(data: dict) -> None:
         if not com or not com.isascii() or len(com) > 64:
             raise ValueError("SNMP community must be 1 to 64 plain characters")
     check_listen_ports(data)
+
+
+def validate_hub(h: dict) -> None:
+    if not h:
+        return
+    if not 1 <= int(h.get("port", 8890)) <= 65535:
+        raise ValueError("Public viewing: port must be 1 to 65535")
+    if not 20 <= int(h.get("latency_ms", 500)) <= 8000:
+        raise ValueError("Public viewing: latency must be 20 to 8000 ms")
+    if int(h.get("max_viewers", 0) or 0) < 0:
+        raise ValueError("Public viewing: viewer limit can't be negative")
+    names = []
+    local = str(h.get("local_stream", "") or "")
+    if local:
+        names.append(local)
+    for st in h.get("streams", []):
+        names.append(str(st.get("name", "")))
+        if int(st.get("max", 0) or 0) < 0:
+            raise ValueError(f"Public viewing: viewer limit for {st.get('name')} can't be negative")
+    for n in names:
+        if not ID_RE.match(n):
+            raise ValueError(f"Public viewing: stream name '{n}' must be lower case letters, digits, - or _")
+    if len(names) != len(set(names)):
+        raise ValueError("Public viewing: a stream name is used twice")
+    for net in h.get("publish_allow", []):
+        try:
+            ipaddress.IPv4Network(str(net), strict=False)
+        except ValueError:
+            raise ValueError(f"Public viewing: '{net}' is not a network such as 192.168.0.0/16")
 
 
 def check_listen_ports(data: dict) -> None:
@@ -134,6 +175,13 @@ def check_listen_ports(data: dict) -> None:
             if METER_PORT <= port < FANOUT_BASE_PORT + 100:
                 raise ValueError(f"{o.get('name')}: ports {METER_PORT}-{FANOUT_BASE_PORT + 99} are used internally")
             used[port] = o.get("name")
+    h = data.get("hub") or {}
+    if h.get("enabled"):
+        port = int(h.get("port", 8890))
+        if port in used:
+            raise ValueError(f"Public viewing: port {port} is already used by {used[port]}")
+        if METER_PORT <= port < FANOUT_BASE_PORT + 100:
+            raise ValueError(f"Public viewing: ports {METER_PORT}-{FANOUT_BASE_PORT + 99} are used internally")
 
 
 def ffmpeg_bin() -> str:
@@ -382,6 +430,8 @@ class Supervised:
         self.thread = None
         self.on_media = None        # callback(signature) when stream summary is complete
         self.media_sig = None
+        self.stdin_pipe = False     # True: keep a pipe to the process for commands
+        self.on_line = None         # callback(line) -> True if it consumed the line
 
     def add_log(self, line: str) -> None:
         self.log.append(time.strftime("%H:%M:%S ") + redact(line))
@@ -426,7 +476,8 @@ class Supervised:
                 break
             self.add_log("$ " + " ".join(shlex.quote(c) for c in cmd))
             try:
-                self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
+                self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if self.stdin_pipe
+                                             else subprocess.DEVNULL,
                                              stdout=subprocess.DEVNULL,
                                              stderr=subprocess.PIPE,
                                              creationflags=NO_WINDOW)
@@ -474,6 +525,8 @@ class Supervised:
                 line = raw.decode("utf-8", "replace").strip()
                 if not line:
                     continue
+                if self.on_line and self.on_line(line):
+                    continue
                 if line.startswith("Input #"):
                     self._section = "in"
                 elif line.startswith("Output #"):
@@ -499,6 +552,17 @@ class Supervised:
                     self.stats = st
                 else:
                     self.add_log(line)
+
+    def send(self, command: str) -> bool:
+        p = self.proc
+        if not (p and p.poll() is None and p.stdin):
+            return False
+        try:
+            p.stdin.write((command + "\n").encode())
+            p.stdin.flush()
+            return True
+        except OSError:
+            return False
 
     def status(self) -> dict:
         alive = self.proc is not None and self.proc.poll() is None and self.started is not None
@@ -734,7 +798,177 @@ def _stream_changed(old: tuple, new: tuple) -> None:
 def update_targets() -> None:
     if meter:
         with lock:
-            meter.set_targets([fan_port(o["id"]) for o in cfg["outputs"]])
+            ports = [fan_port(o["id"]) for o in cfg["outputs"]]
+            h = cfg.get("hub") or {}
+            if h.get("enabled") and h.get("local_stream"):
+                ports.append(HUB_UDP_PORT)
+            meter.set_targets(ports)
+
+
+# ---------------------------------------------------------------- public viewing (SRT hub)
+
+_hub_build = {"error": None, "tried": 0.0}
+
+
+def hub_bin():
+    """The hub, built from its source when that is newer (after an update).
+    None where it can't run (Windows) or can't be built; _hub_build says why."""
+    if os.name == "nt":
+        _hub_build["error"] = "public viewing runs on Linux only for now"
+        return None
+    fresh = HUB_BIN.exists() and (not HUB_SRC.exists() or HUB_BIN.stat().st_mtime >= HUB_SRC.stat().st_mtime)
+    if fresh:
+        return str(HUB_BIN)
+    if not HUB_SRC.exists():
+        _hub_build["error"] = "hub/lynx_srt_hub.c is missing"
+        return None
+    if time.time() - _hub_build["tried"] < 60:
+        return str(HUB_BIN) if HUB_BIN.exists() else None
+    _hub_build["tried"] = time.time()
+    try:
+        flags = subprocess.run(["pkg-config", "--cflags", "--libs", "srt"], capture_output=True,
+                               text=True, timeout=20)
+        if flags.returncode:
+            raise RuntimeError("the SRT library isn't installed: sudo apt install libsrt-openssl-dev "
+                               "pkg-config gcc, or run install.sh again")
+        tmp = HUB_DIR / "lynx-srt-hub.new"
+        r = subprocess.run(["cc", "-O2", "-o", str(tmp), str(HUB_SRC)] + flags.stdout.split() + ["-lpthread"],
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode:
+            raise RuntimeError("building the hub failed: " + (r.stderr.strip().splitlines() or ["?"])[-1])
+        os.replace(tmp, HUB_BIN)
+        _hub_build["error"] = None
+        return str(HUB_BIN)
+    except FileNotFoundError:
+        _hub_build["error"] = "no C compiler: sudo apt install gcc pkg-config libsrt-openssl-dev"
+    except Exception as e:
+        _hub_build["error"] = str(e)
+    return str(HUB_BIN) if HUB_BIN.exists() else None
+
+
+def write_hub_conf(h: dict) -> None:
+    lines = [f"port {int(h.get('port', 8890))}",
+             f"latency {int(h.get('latency_ms', 500))}",
+             f"max_viewers {int(h.get('max_viewers', 0) or 0)}"]
+    local = h.get("local_stream") or ""
+    if h.get("default_stream") or local:
+        lines.append(f"default {h.get('default_stream') or local}")
+    for net in h.get("publish_allow", []):
+        lines.append(f"allow {ipaddress.IPv4Network(str(net), strict=False)}")
+    if local:
+        lines.append(f"path {local} udp {HUB_UDP_PORT} max {int(h.get('local_max', 0) or 0)}")
+    for st in h.get("streams", []):
+        lines.append(f"path {st['name']} max {int(st.get('max', 0) or 0)}")
+    HUB_DIR.mkdir(exist_ok=True)
+    tmp = HUB_CONF.with_suffix(".tmp")
+    tmp.write_text("\n".join(lines) + "\n")
+    os.replace(tmp, HUB_CONF)
+
+
+def hub_cmd() -> list:
+    b = hub_bin()
+    if not b:
+        raise RuntimeError(_hub_build["error"] or "the hub isn't available")
+    write_hub_conf(cfg.get("hub") or {})
+    return [b, str(HUB_CONF)]
+
+
+class Hub(Supervised):
+    """The SRT hub process: its statistics arrive once a second as '@stats {json}'."""
+
+    def __init__(self):
+        super().__init__("hub", "Public viewing", hub_cmd)
+        self.stdin_pipe = True
+        self.on_line = self._line
+        self.snapshot = {}
+        self._prev = {}            # path -> (time, bytes_in)
+        self.in_kbps = {}
+
+    def _line(self, line: str) -> bool:
+        if not line.startswith("@stats "):
+            if "cannot use port" in line:
+                line += " (is MediaMTX or another server still using it?)"
+            self.add_log(line)
+            return True
+        try:
+            snap = json.loads(line[7:])
+        except ValueError:
+            return True
+        now = time.time()
+        for p in snap.get("paths", []):
+            t0, b0 = self._prev.get(p["name"], (now, p["bytes_in"]))
+            dt = now - t0
+            if dt > 0:
+                k = (p["bytes_in"] - b0) * 8 / 1000 / dt
+                old = self.in_kbps.get(p["name"], 0.0)
+                self.in_kbps[p["name"]] = k if not old else old * 0.6 + k * 0.4
+            if p.get("idle_s", -1) < 0 or p["idle_s"] > 3:
+                self.in_kbps[p["name"]] = 0.0
+            self._prev[p["name"]] = (now, p["bytes_in"])
+        self.snapshot = snap
+        out = sum(c["mbps"] for p in snap.get("paths", []) for c in p["conns"] if c["role"] == "read")
+        self.stats = {"bitrate": f"{out * 1000:.1f}kbits/s", "updated": now}
+        return True
+
+    def view(self) -> dict:
+        h = cfg.get("hub") or {}
+        st = self.status()
+        host = h.get("public_host") or "THIS-ADDRESS"
+        port = int(h.get("port", 8890))
+        live = st["state"] == "live"
+        snap = self.snapshot if live else {}
+        by_name = {p["name"]: p for p in snap.get("paths", [])}
+        local = h.get("local_stream") or ""
+        names = ([local] if local else []) + [x["name"] for x in h.get("streams", [])]
+        streams, viewers_total, out_mbps = [], 0, 0.0
+        for n in names:
+            p = by_name.get(n, {"conns": [], "idle_s": -1, "max": 0})
+            pub = next((c for c in p["conns"] if c["role"] == "publish"), None)
+            views = [c for c in p["conns"] if c["role"] == "read"]
+            viewers_total += len(views)
+            out_mbps += sum(c["mbps"] for c in views)
+            on_air = 0 <= p.get("idle_s", -1) <= 3
+            streams.append({
+                "name": n, "local": n == local,
+                "url": f"srt://{host}:{port}?streamid=read:{n}",
+                "publish_id": f"publish:{n}",
+                "source": ("this Lynx-Edge's input" if n == local else
+                           (pub["addr"] if pub else "no source connected")),
+                "on_air": on_air, "in_kbps": round(self.in_kbps.get(n, 0.0), 1) if on_air else 0.0,
+                "max": (int(h.get("local_max", 0) or 0) if n == local else
+                        int(next((x.get("max", 0) for x in h.get("streams", []) if x["name"] == n), 0) or 0)),
+                "viewers": [{"id": c["id"], "addr": c["addr"], "since": c["since"],
+                             "kbps": round(c["mbps"] * 1000, 1), "rtt_ms": c["rtt_ms"],
+                             "lost": c["lost"], "retrans": c["retrans"], "dropped": c["dropped"]}
+                            for c in views],
+            })
+        return {"enabled": bool(h.get("enabled")), "state": st["state"], "port": port,
+                "host": host, "max_viewers": int(h.get("max_viewers", 0) or 0),
+                "viewers": viewers_total, "out_mbps": round(out_mbps, 2),
+                "blocked": snap.get("blocked", 0), "streams": streams,
+                "error": None if live else (_hub_build["error"] if h.get("enabled") else None),
+                "last_log": st["last_log"], "restarts": st["restarts"]}
+
+
+hub = Hub()
+
+
+def apply_hub(old: dict, new: dict) -> None:
+    """Start, stop, restart or reload the hub after a config change. A reload
+    keeps every viewer connected; only a new port or latency needs a restart."""
+    if not new.get("enabled"):
+        if hub.want:
+            hub.stop()
+        return
+    if not hub.want or not (hub.thread and hub.thread.is_alive()):
+        hub.start()                 # also after a failed build: try again
+        return
+    if (old.get("port") != new.get("port") or old.get("latency_ms") != new.get("latency_ms")
+            or not old.get("enabled")):
+        hub.restart()
+    elif old != new:
+        write_hub_conf(new)
+        hub.send("reload")
 
 
 def ensure_output(o: dict) -> Supervised:
@@ -776,6 +1010,8 @@ def apply_config(new: dict) -> None:
         ingest.restart()
     if old.get("snmp") != new.get("snmp"):
         start_snmp()
+    if (old.get("hub") or {}) != (new.get("hub") or {}):
+        apply_hub(old.get("hub") or {}, new.get("hub") or {})
 
 
 def set_enabled(oid: str, enabled: bool) -> None:
@@ -834,7 +1070,9 @@ def apply_update() -> str:
     backup.mkdir(parents=True, exist_ok=True)
     for name, content in new.items():
         target = BASE / name
+        target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
+            (backup / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(target, backup / name)
         tmp = target.with_suffix(target.suffix + ".new")
         tmp.write_bytes(content)
@@ -851,6 +1089,8 @@ def restart_self(delay: float = 1.5) -> None:
             p._kill()
         ingest.want = False
         ingest._kill()
+        hub.want = False
+        hub._kill()
         os._exit(75)
     threading.Thread(target=_go, daemon=True).start()
 
@@ -1157,9 +1397,12 @@ async def lifespan(_app):
         if o.get("enabled"):
             p.start()
     start_snmp()
+    if (cfg.get("hub") or {}).get("enabled"):
+        hub.start()
     yield
     if snmp_agent:
         snmp_agent.stop()
+    hub.stop()
     for p in list(outputs.values()):
         p.stop()
     ingest.stop()
@@ -1224,12 +1467,14 @@ def api_status():
         if in_kbps:
             inp["bitrate"] = f"{in_kbps:.1f}kbits/s"
         out_kbps = sum(kbps_of(o["bitrate"]) for o in outs if o["state"] == "live")
+        pv = hub.view()
+        out_kbps += pv["out_mbps"] * 1000
         data = {"in_mbps": round(in_kbps / 1000, 2), "out_mbps": round(out_kbps / 1000, 2),
                 "uplink_mbps": float(cfg.get("uplink_mbps", 0) or 0)}
     return {"version": VERSION, "input": inp, "outputs": outs, "data": data,
             "edge_label": cfg.get("edge_label", "Lynx-Edge"),
             "http_port": cfg.get("http_port", 8081), "snmp": snmp_status(), "tsduck": tsp,
-            "programmes": meter.program_list() if meter else []}
+            "programmes": meter.program_list() if meter else [], "hub": pv}
 
 
 @app.get("/api/config")
@@ -1274,6 +1519,26 @@ def api_output(oid: str, action: str):
     return {"ok": True}
 
 
+@app.post("/api/hub/{action}")
+def api_hub(action: str, id: int = 0):
+    """Disconnect a viewer (kick), disconnect and refuse its address for an
+    hour (block), lift every block (unblock), or restart the hub."""
+    if action in ("kick", "block"):
+        if id <= 0:
+            raise HTTPException(400, "which viewer? ?id=")
+        ok = hub.send(f"{action} {id}")
+    elif action == "unblock":
+        ok = hub.send("unblock")
+    elif action == "restart":
+        hub.restart()
+        ok = True
+    else:
+        raise HTTPException(400, "action must be kick, block, unblock or restart")
+    if not ok:
+        raise HTTPException(409, "public viewing isn't running")
+    return {"ok": True}
+
+
 @app.get("/api/update")
 def api_update_check(force: bool = False):
     return check_update(force)
@@ -1291,7 +1556,7 @@ def api_update_apply():
 
 @app.get("/api/log/{key}")
 def api_log(key: str):
-    p = ingest if key == "ingest" else outputs.get(key)
+    p = ingest if key == "ingest" else hub if key == "hub" else outputs.get(key)
     if not p:
         raise HTTPException(404, f"no process '{key}'")
     return {"log": list(p.log)}

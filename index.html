@@ -61,6 +61,21 @@
   .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   #msg { font-weight: 600; } #msg.ok { color: var(--live); } #msg.err { color: var(--bad); }
   .hint { color: var(--muted); font-size: 13px; margin: 6px 0 0; }
+  /* public viewing */
+  .pvhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+  .pvhead h2 { margin: 0; }
+  .pvsum { color: var(--text); font-size: 15px; }
+  .stream { border-top: 1px solid var(--line); padding: 12px 0 4px; }
+  .stream h3 { margin: 0 0 4px; font-size: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .url { display: flex; gap: 8px; margin: 6px 0 8px; }
+  .url input { margin: 0; font: 13px ui-monospace, Consolas, monospace; }
+  table.viewers { width: 100%; border-collapse: collapse; font-size: 13px; }
+  table.viewers th { text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase; padding: 4px 6px; }
+  table.viewers td { padding: 5px 6px; border-top: 1px solid var(--line); white-space: nowrap; }
+  table.viewers td.n { font-variant-numeric: tabular-nums; }
+  table.viewers button.b { padding: 3px 9px; font-size: 12px; }
+  .none { color: var(--muted); font-size: 13px; padding: 4px 0 8px; }
+  @media (max-width: 640px) { .cards { grid-template-columns: 1fr; } .hidesm { display: none; } }
   footer { text-align: center; color: var(--muted); font-size: 12px; padding: 10px 0 30px; }
 </style>
 </head>
@@ -78,6 +93,7 @@
   <section id="dash" class="tab on">
     <div class="panel"><h2>Signal flow</h2><div id="diagram"></div></div>
     <div class="panel" id="dataPanel"><h2>Data</h2><div id="data"></div></div>
+    <div class="panel" id="pvPanel" style="display:none"></div>
     <div class="cards" id="cards"></div>
   </section>
 
@@ -116,6 +132,21 @@
         <div><label>Passphrase (10 to 79 chars, blank for none)<input data-k="input.passphrase" type="password"></label></div>
         <div><label>Stream ID<input data-k="input.streamid"></label></div>
       </div>
+    </div>
+    <div class="panel">
+      <h2>Public viewing</h2>
+      <div class="grid">
+        <div><label>Public viewing<select data-k="hub.enabled" data-bool="1"><option value="false">Off</option><option value="true">On</option></select></label></div>
+        <div><label>SRT port (UDP)<input data-k="hub.port" type="number" min="1" max="65535"></label></div>
+        <div><label>Latency ms<input data-k="hub.latency_ms" type="number" min="20" max="8000"></label></div>
+        <div><label>Viewer limit, all streams (0 = none)<input data-k="hub.max_viewers" type="number" min="0"></label></div>
+        <div><label>Public name (for the viewer URLs)<input data-k="hub.public_host" placeholder="watch.lynx-datv.uk"></label></div>
+        <div><label>This box's stream name (blank = none)<input data-k="hub.local_stream" placeholder="gb3jt"></label></div>
+        <div><label>Its viewer limit (0 = none)<input data-k="hub.local_max" type="number" min="0"></label></div>
+        <div class="wide"><label>Streams from other repeaters: name, or name:limit, separated by commas<input id="hubStreams" placeholder="gb3oo, gb3jv:10"></label></div>
+        <div class="wide"><label>Networks allowed to send a stream in (publish), separated by commas<input id="hubAllow" placeholder="127.0.0.1/32, 192.168.0.0/16"></label></div>
+      </div>
+      <p class="hint">Many viewers on one port, every packet untouched: both programmes, the programme guide and the time reach every viewer exactly as transmitted. Viewers open <code>srt://NAME:PORT?streamid=read:STREAM</code>; a player that can't send a stream ID (VLC) gets this box's stream. Another repeater sends its stream in as a caller with stream ID <code>publish:STREAM</code>, from the allowed networks only. Forward only the SRT port on the router. Linux only for now.</p>
     </div>
     <div id="outCfg"></div>
     <div class="panel toolbar">
@@ -249,6 +280,62 @@ function card(p, isInput) {
   </div>`;
 }
 
+/* ---------- public viewing ---------- */
+function fmtAge(s) {
+  const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60);
+  return h ? `${h}h ${m}m` : m ? `${m}m ${s % 60}s` : `${s}s`;
+}
+function fmtK(k) { return k >= 1000 ? (k / 1000).toFixed(2) + " Mb/s" : Math.round(k) + " kb/s"; }
+let pvShown = "";
+function drawHub(pv) {
+  const el = $("#pvPanel");
+  if (!pv || (!pv.enabled && pv.state === "stopped")) { el.style.display = "none"; return; }
+  el.style.display = "";
+  const lim = pv.max_viewers ? ` of ${pv.max_viewers}` : "";
+  let h = `<div class="pvhead"><h2>Public viewing</h2><span class="badge ${pv.state}">${pv.state}</span>
+    <span class="pvsum"><b>${pv.viewers}</b> viewer${pv.viewers === 1 ? "" : "s"}${lim} · <b>${pv.out_mbps.toFixed(2)} Mb/s</b> out · SRT :${pv.port}</span>
+    <span style="flex:1"></span>
+    ${pv.blocked ? `<button class="b" onclick="act('/api/hub/unblock')">Lift ${pv.blocked} block${pv.blocked === 1 ? "" : "s"}</button>` : ""}
+    <button class="b" onclick="act('/api/hub/restart')">Restart</button>
+    <button class="b" onclick="toggleLog('hub')">${openLogs.has("hub") ? "Hide log" : "Log"}</button></div>`;
+  if (pv.error) h += `<div class="meta" style="color:var(--bad)">${esc(pv.error)}</div>`;
+  else if (pv.state !== "live" && pv.last_log) h += `<div class="lastlog">${esc(pv.last_log)}</div>`;
+  if (!pv.streams.length) h += `<div class="none">No streams yet: name this box's stream, or add other repeaters', in Config.</div>`;
+  for (const s of pv.streams) {
+    const cap = s.max ? ` of ${s.max}` : "";
+    h += `<div class="stream"><h3>${esc(s.name)}
+      <span class="badge ${s.on_air ? "live" : "waiting"}">${s.on_air ? "on air" : "no signal"}</span>
+      <span class="meta" style="margin:0">${esc(s.source)}${s.on_air ? " · " + fmtK(s.in_kbps) + " in" : ""} · ${s.viewers.length}${cap} watching</span></h3>
+      <div class="url"><input readonly value="${esc(s.url)}" onclick="this.select()"><button class="b" onclick="copyUrl(this)">Copy</button></div>`;
+    if (!s.local) h += `<div class="meta">Sent in from another repeater as a caller to port ${pv.port}, stream ID <b>${esc(s.publish_id)}</b></div>`;
+    if (s.viewers.length) {
+      h += `<div style="overflow-x:auto"><table class="viewers"><tr><th>Viewer</th><th>Watching</th><th>Rate</th><th class="hidesm">Round trip</th>
+        <th class="hidesm">Resent</th><th class="hidesm">Lost</th><th></th></tr>` +
+        s.viewers.map(v => `<tr><td>${esc(v.addr)}</td><td class="n">${fmtAge(v.since)}</td><td class="n">${fmtK(v.kbps)}</td>
+          <td class="n hidesm">${v.rtt_ms.toFixed(0)} ms</td><td class="n hidesm">${v.retrans}</td>
+          <td class="n hidesm" ${v.dropped ? 'style="color:var(--wait)"' : ""}>${v.lost + v.dropped}</td>
+          <td style="text-align:right"><button class="b" onclick="hubAct('kick',${v.id})">Disconnect</button>
+            <button class="b" onclick="hubAct('block',${v.id},'${esc(v.addr)}')">Block 1 h</button></td></tr>`).join("") + "</table></div>";
+    } else h += `<div class="none">Nobody watching.</div>`;
+    h += "</div>";
+  }
+  h += `<pre class="log" id="log-hub" style="display:${openLogs.has("hub") ? "block" : "none"}"></pre>`;
+  const keepLog = document.getElementById("log-hub");
+  const scroll = keepLog ? keepLog.scrollTop : 0;
+  if (h !== pvShown) { el.innerHTML = h; pvShown = h; const l = document.getElementById("log-hub"); if (l) l.scrollTop = scroll; }
+}
+function copyUrl(btn) {
+  const inp = btn.previousElementSibling;
+  inp.select();
+  const done = () => { btn.textContent = "Copied"; setTimeout(() => btn.textContent = "Copy", 1500); };
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(inp.value).then(done);
+  else { document.execCommand("copy"); done(); }
+}
+function hubAct(action, id, addr) {
+  if (action === "block" && !confirm(`Disconnect ${addr} and refuse that address for an hour?`)) return;
+  act(`/api/hub/${action}?id=${id}`);
+}
+
 function drawData(d) {
   let txt = `In <b>${d.in_mbps.toFixed(2)} Mb/s</b> &nbsp;·&nbsp; Out <b>${d.out_mbps.toFixed(2)} Mb/s</b>`, bar = "";
   if (d.uplink_mbps > 0) {
@@ -267,6 +354,7 @@ async function refresh() {
     $("#edgeLabel").textContent = st.edge_label || "";
     drawDiagram(st);
     if (st.data) drawData(st.data);
+    drawHub(st.hub);
     $("#cards").innerHTML = card(st.input, true) + st.outputs.map(o => card(o, false)).join("");
     for (const k of openLogs) loadLog(k);
     const sn = st.snmp || {};
@@ -324,6 +412,10 @@ function put(obj, path, v) { const ks = path.split("."); const last = ks.pop(); 
 async function loadCfg() {
   cfg = await api("/api/config");
   cfg.snmp = Object.assign({enabled: false, port: 161, community: "public"}, cfg.snmp || {});
+  cfg.hub = Object.assign({enabled: false, port: 8890, latency_ms: 500, max_viewers: 20, public_host: "",
+    local_stream: "", local_max: 0, streams: [], publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
+  $("#hubStreams").value = cfg.hub.streams.map(x => x.max ? `${x.name}:${x.max}` : x.name).join(", ");
+  $("#hubAllow").value = cfg.hub.publish_allow.join(", ");
   document.querySelectorAll("#config [data-k]").forEach(el => {
     el.value = el.dataset.bool ? String(!!get(cfg, el.dataset.k)) : (get(cfg, el.dataset.k) ?? "");
     if (el.tagName === "SELECT" && el.selectedIndex < 0) el.selectedIndex = 0;
@@ -387,7 +479,7 @@ function applyGrey(i) {
   if (host) host.disabled = listen;
   const note = document.getElementById("note-" + i);
   const ip = location.hostname, port = (q("port") || {}).value;
-  const listenNote = listen ? ` Listener: viewers open srt://${ip}:${port} (one viewer at a time).` : "";
+  const listenNote = listen ? ` Listener: viewers open srt://${ip}:${port} (one viewer at a time; for many, use Public viewing).` : "";
   note.textContent = (copy ? "Copy: the stream goes out exactly as transmitted, every programme included, so programme, resolution, bitrate and GOP don't apply."
     : autoCopy ? "Same as source in H.265: no point re-encoding, so this output copies the stream as transmitted."
     : "") + listenNote;
@@ -397,6 +489,11 @@ function collect() {
   document.querySelectorAll("#config [data-k]").forEach(el => {
     put(cfg, el.dataset.k, el.dataset.bool ? el.value === "true" : el.type === "number" ? Number(el.value) : el.value);
   });
+  cfg.hub.local_stream = cfg.hub.local_stream.trim().toLowerCase();
+  cfg.hub.public_host = cfg.hub.public_host.trim();
+  cfg.hub.streams = $("#hubStreams").value.split(",").map(x => x.trim().toLowerCase()).filter(Boolean)
+    .map(x => { const [name, max] = x.split(":"); return {name: name.trim(), max: Number(max || 0)}; });
+  cfg.hub.publish_allow = $("#hubAllow").value.split(",").map(x => x.trim()).filter(Boolean);
   document.querySelectorAll("#outCfg [data-o]").forEach(el => {
     const o = cfg.outputs[+el.dataset.o];
     o[el.dataset.f] = el.type === "checkbox" ? el.checked : (el.type === "number" || el.dataset.num) ? Number(el.value) : el.value;

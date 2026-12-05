@@ -18,6 +18,7 @@ Lynx-Tx --SRT--> TSDuck ingest --> fan-out --+--> ffmpeg  RTMP H.264 1080p --> B
 - **Independent outputs:** Every output runs in its own process. If BATC drops, nothing else notices, and each output retries on its own.
 - **RTMP outputs:** H.264 on Intel Quick Sync (decode, scale and encode all on the GPU), software x264, or H.265 copy for Enhanced RTMP. AAC stereo sound, mixed down from 5.1 when needed.
 - **SRT outputs:** Copy, bit for bit as transmitted: both programmes, 5.1 sound, the programme guide (EPG), the NIT and the time, sent by TSDuck. Or re-encode to H.265 or H.264 at a lower resolution and bitrate (one programme; sound passed through).
+- **Public viewing:** Many viewers on one SRT port, every packet untouched, with streams from other repeaters alongside this box's own. A live list of who's watching, with Disconnect and Block. (Linux.)
 - **Caller or listener:** An SRT output either dials out to a server, or listens so a viewer (VLC, the Lynx Apple TV app) can dial in.
 - **Resolution:** 2160p, 1080p or 720p, down-scaling only.
 - **Programme choice:** Each re-encoding output (BATC, or an H.264/H.265 SRT feed) takes one programme. Config's **Programme** menu lists those in the stream by name (for example "1: GB3JT" and "2: GB3JT 4K"); Automatic takes the first. If the chosen programme leaves the stream (the carousel switched off), the output falls back to the first and says so in its log.
@@ -105,7 +106,37 @@ Add an SRT output in **Listener** mode on a port from 9100 to 9199 (the installe
   `--hwdec=videotoolbox` matters: without it mpv decodes H.265 in software and struggles above 720p.
 - **Apple TV:** Any player app that can call an SRT stream, with the same address.
 
-A listener output serves one viewer at a time, which is what it's for: monitoring. Set it to **Copy** for the full transmitted picture and 5.1 sound, or re-encode it to 720p for a lighter feed.
+A listener output serves one viewer at a time, which is what it's for: monitoring. For an audience, use **Public viewing**. Set it to **Copy** for the full transmitted picture and 5.1 sound, or re-encode it to 720p for a lighter feed.
+
+## Public viewing
+
+For an audience: one SRT port, as many viewers as your upload allows, and every viewer gets the stream **exactly as transmitted** (both programmes, 5.1 sound, the programme guide and the time). Nothing is unpacked or rebuilt, so a Lynx Rx watching over the internet sees what it would off air. It also carries other repeaters' streams, so one box can serve a whole group under one name.
+
+![Public viewing on the dashboard](docs/public-viewing.png)
+
+**Set it up** in Config, under **Public viewing**:
+
+- **Public viewing:** On.
+- **SRT port:** 8890 is the usual. Forward this one UDP port on your router to the edge box; nothing else needs to face the internet.
+- **Public name:** The DNS name viewers use (for example `watch.lynx-datv.uk`). It only builds the viewer URLs on the dashboard.
+- **This box's stream name:** For example `gb3jt`. It's fed straight from the input, with no extra hop.
+- **Streams from other repeaters:** For example `gb3oo, gb3jv:10` (`:10` limits that stream to ten viewers).
+- **Networks allowed to send a stream in:** Your LAN and SD-WAN, for example `127.0.0.1/32, 192.168.0.0/16`. Nobody else can publish, so nobody can hijack a stream.
+- **Viewer limit:** For all streams together. Every viewer is a full copy of the stream: 20 viewers at 2 Mb/s need 40 Mb/s of upload.
+
+**Viewers** open:
+
+```
+srt://watch.lynx-datv.uk:8890?streamid=read:gb3jt
+```
+
+in ffplay, mpv or any SRT player that sends a stream ID. VLC often drops the `?streamid=` part: it then gets this box's own stream, so `srt://watch.lynx-datv.uk:8890` works for that one.
+
+**Another repeater sends its stream in** by calling the edge box from an allowed network: an SRT output (Lynx-Edge or Lynx-Tx) as **Caller** to the edge box's address, port 8890, stream ID `publish:gb3oo`. A second source for the same stream is refused while the first is sending.
+
+**On the dashboard,** each stream shows its viewer URL (with a Copy button), whether it's on air, and who's watching: address, how long, rate, round trip and lost packets. **Disconnect** drops a viewer (most players reconnect); **Block 1 h** drops them and refuses that address for an hour.
+
+It runs on Linux. Lynx-Edge builds the hub (`hub/lynx_srt_hub.c`, using the SRT library) the first time it's needed; the installer adds what it needs. If another server, such as MediaMTX, already has the port, the hub's log says so.
 
 ## Updating
 

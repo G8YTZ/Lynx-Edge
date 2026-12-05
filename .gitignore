@@ -7,3 +7,8 @@ service.log*
 nssm.exe
 __pycache__/
 *.pyc
+
+# Public viewing hub: built on the box from hub/lynx_srt_hub.c
+hub/lynx-srt-hub
+hub/lynx-srt-hub.new
+hub/hub.conf

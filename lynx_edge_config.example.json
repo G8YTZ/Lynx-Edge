@@ -49,5 +49,19 @@
       "video_bitrate_k": 2000,
       "gop": 50
     }
-  ]
+  ],
+  "hub": {
+    "enabled": false,
+    "port": 8890,
+    "latency_ms": 500,
+    "max_viewers": 20,
+    "public_host": "",
+    "local_stream": "",
+    "local_max": 0,
+    "streams": [],
+    "publish_allow": [
+      "127.0.0.1/32",
+      "192.168.0.0/16"
+    ]
+  }
 }

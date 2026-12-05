@@ -95,6 +95,16 @@ else
     ok "Not an Intel PC: copy outputs need no GPU (use H.264 software for any re-encode)"
 fi
 
+# ------------------------------------------------------------------ public viewing hub
+step "Public viewing (SRT hub)"
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc pkg-config libsrt-openssl-dev >/dev/null 2>&1 \
+  || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc pkg-config libsrt-gnutls-dev >/dev/null 2>&1 || true
+if pkg-config --exists srt; then
+    ok "SRT library $(pkg-config --modversion srt) and a C compiler: Lynx-Edge builds its hub when it starts"
+else
+    warn "The SRT library could not be installed: public viewing won't be available."
+fi
+
 # ------------------------------------------------------------------ files
 step "Program files"
 mkdir -p "$DIR"
@@ -102,12 +112,14 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 if [ -n "$SRC" ] && [ -f "$SRC/lynx_edge.py" ] && [ "$SRC" != "$DIR" ]; then
     for f in $FILES; do [ -f "$SRC/$f" ] && cp "$SRC/$f" "$DIR/"; done
     cp -r "$SRC/mibs" "$SRC/docs" "$DIR/" 2>/dev/null || true
+    mkdir -p "$DIR/hub"; cp "$SRC/hub/lynx_srt_hub.c" "$DIR/hub/" 2>/dev/null || true
     ok "Copied from $SRC"
 elif [ -n "$SRC" ] && [ "$SRC" = "$DIR" ]; then
     ok "Running in $DIR"
 else
     for f in $FILES; do curl -fsSL -o "$DIR/$f" "$REPO/$f"; done
     mkdir -p "$DIR/mibs"; curl -fsSL -o "$DIR/mibs/LYNX-MIB.txt" "$REPO/mibs/LYNX-MIB.txt"
+    mkdir -p "$DIR/hub"; curl -fsSL -o "$DIR/hub/lynx_srt_hub.c" "$REPO/hub/lynx_srt_hub.c"
     ok "Downloaded the latest Lynx-Edge from GitHub"
 fi
 chmod +x "$DIR/install.sh"
@@ -157,7 +169,9 @@ if command -v ufw >/dev/null && sudo ufw status | grep -q 'Status: active'; then
     sudo ufw allow "$SRT_PORT/udp" >/dev/null
     sudo ufw allow 9100:9199/udp >/dev/null
     sudo ufw allow 161/udp >/dev/null
-    ok "ufw: allowed TCP $GUI_PORT, UDP $SRT_PORT, 9100-9199 and 161"
+    HUB_PORT=$(python3 -c "import json;print((json.load(open('$DIR/lynx_edge_config.json')).get('hub') or {}).get('port',8890))")
+    sudo ufw allow "$HUB_PORT/udp" >/dev/null
+    ok "ufw: allowed TCP $GUI_PORT, UDP $SRT_PORT, 9100-9199, $HUB_PORT (public viewing) and 161"
 else
     ok "No host firewall active (use your router's for anything facing the internet)"
 fi

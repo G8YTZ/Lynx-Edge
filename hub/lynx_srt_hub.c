@@ -1,0 +1,788 @@
+/*
+ * lynx-srt-hub: one SRT port, many streams, many viewers, packets untouched.
+ *
+ * Part of Lynx-Edge (G8YTZ). Lynx-Edge starts it, writes its config file,
+ * reads its log and statistics from stderr, and sends it commands on stdin.
+ *
+ *   viewers:     srt://HOST:PORT?streamid=read:gb3jt
+ *   publishers:  srt://HOST:PORT?streamid=publish:gb3oo   (from allowed networks only)
+ *   local feed:  a path with "udp PORT" takes Lynx-Edge's own stream as UDP
+ *                datagrams on 127.0.0.1:PORT, with no SRT hop.
+ *
+ * Unlike a media server it never takes the transport stream apart: every
+ * programme, the PSI/SI, the programme guide and the time go to every viewer
+ * exactly as received.
+ *
+ * Config file, one setting per line:
+ *   port 8890
+ *   latency 500             milliseconds
+ *   max_viewers 20          all streams together, 0 = no limit
+ *   default gb3jt           the stream for a viewer who sends no stream ID (VLC)
+ *   allow 127.0.0.1/32      networks that may publish (repeat the line)
+ *   path gb3jt udp 10100 max 20
+ *   path gb3oo max 10
+ *
+ * stdin:  reload | kick ID | block ID (an hour) | unblock (all) | quit
+ * stderr: log lines, and once a second one line "@stats {json}"
+ *
+ * Build: cc -O2 -o lynx-srt-hub lynx_srt_hub.c $(pkg-config --cflags --libs srt) -lpthread
+ */
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <srt/srt.h>
+#include <srt/access_control.h>
+
+#define MAX_PATHS 32
+#define MAX_CONNS 512
+#define MAX_ALLOW 32
+#define PAYLOAD   1316                 /* 7 TS packets, the SRT live default */
+#define NAME_LEN  33
+
+enum { ROLE_READ = 1, ROLE_PUBLISH = 2 };
+
+typedef struct {
+    int used;
+    char name[NAME_LEN];
+    int max;                           /* viewers on this stream, 0 = no limit */
+    int udp_port;                      /* 0: fed by an SRT publisher */
+    int udp_fd;
+    int publisher;                     /* conn index, or -1 */
+    time_t last_data;
+    uint64_t bytes_in;
+} Path;
+
+typedef struct {
+    int used;
+    int id;
+    SRTSOCKET s;
+    int role;
+    int path;
+    char addr[64];
+    uint32_t ip;
+    time_t since;
+    uint64_t dropped;                  /* packets skipped: the viewer's send buffer was full */
+} Conn;
+
+typedef struct { uint32_t net, mask; } Allow;
+
+static Path paths[MAX_PATHS];
+static Conn conns[MAX_CONNS];
+static Allow allow[MAX_ALLOW];
+
+/* Blocked viewers (an address and until when), and recent refusals, so a
+ * player that retries every second doesn't fill the log. */
+#define MAX_BLOCK 64
+#define MAX_QUIET 64
+typedef struct { uint32_t ip; time_t until; } Block;
+typedef struct { uint32_t ip; int why; time_t at; } Quiet;
+static Block blocks[MAX_BLOCK];
+static Quiet quiet[MAX_QUIET];
+static int n_allow;
+static int cfg_port = 8890, cfg_latency = 500, cfg_max_viewers = 0;
+static char cfg_default[NAME_LEN];
+static const char *cfg_file;
+static int next_id = 1;
+static int eid = -1;
+static SRTSOCKET listener = SRT_INVALID_SOCK;
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static volatile sig_atomic_t stopping;
+
+static void logf_(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+    fflush(stderr);
+}
+
+/* ------------------------------------------------------------ config */
+
+static int valid_name(const char *s)
+{
+    size_t n = strlen(s);
+    if (n == 0 || n >= NAME_LEN)
+        return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((s[i] >= 'a' && s[i] <= 'z') || (s[i] >= '0' && s[i] <= '9') || s[i] == '-' || s[i] == '_'))
+            return 0;
+    return 1;
+}
+
+static int find_path(const char *name)
+{
+    for (int i = 0; i < MAX_PATHS; i++)
+        if (paths[i].used && strcmp(paths[i].name, name) == 0)
+            return i;
+    return -1;
+}
+
+static int open_udp(int port)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return -1;
+    int big = 4 * 1024 * 1024;
+    setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &big, sizeof big);
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+        logf_("cannot listen for the local feed on 127.0.0.1:%d: %s", port, strerror(errno));
+        close(fd);
+        return -1;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    int ev = SRT_EPOLL_IN;
+    srt_epoll_add_ssock(eid, fd, &ev);
+    return fd;
+}
+
+static void close_conn(int c, const char *why)
+{
+    Conn *k = &conns[c];
+    if (!k->used)
+        return;
+    if (k->role == ROLE_PUBLISH && k->path >= 0 && paths[k->path].publisher == c)
+        paths[k->path].publisher = -1;
+    srt_epoll_remove_usock(eid, k->s);
+    srt_close(k->s);
+    logf_("%s %s %s (%s)", k->addr, k->role == ROLE_PUBLISH ? "stopped publishing" : "left",
+          k->path >= 0 ? paths[k->path].name : "?", why);
+    k->used = 0;
+}
+
+static void drop_path(int p)
+{
+    for (int c = 0; c < MAX_CONNS; c++)
+        if (conns[c].used && conns[c].path == p)
+            close_conn(c, "stream removed");
+    if (paths[p].udp_fd >= 0) {
+        srt_epoll_remove_ssock(eid, paths[p].udp_fd);
+        close(paths[p].udp_fd);
+    }
+    paths[p].used = 0;
+}
+
+/* Read the config file. On a reload, streams that remain keep their viewers. */
+static int load_config(int first)
+{
+    FILE *f = fopen(cfg_file, "r");
+    if (!f) {
+        logf_("cannot read %s: %s", cfg_file, strerror(errno));
+        return -1;
+    }
+    struct { char name[NAME_LEN]; int max, udp; } want[MAX_PATHS];
+    int n_want = 0;
+    int port = 8890, latency = 500, maxv = 0;
+    char def[NAME_LEN] = "";
+    Allow al[MAX_ALLOW];
+    int n_al = 0;
+    char line[256];
+    while (fgets(line, sizeof line, f)) {
+        char *tok[16];
+        int nt = 0;
+        for (char *t = strtok(line, " \t\r\n"); t && nt < 16; t = strtok(NULL, " \t\r\n"))
+            tok[nt++] = t;
+        if (nt == 0 || tok[0][0] == '#')
+            continue;
+        if (!strcmp(tok[0], "port") && nt > 1)
+            port = atoi(tok[1]);
+        else if (!strcmp(tok[0], "latency") && nt > 1)
+            latency = atoi(tok[1]);
+        else if (!strcmp(tok[0], "max_viewers") && nt > 1)
+            maxv = atoi(tok[1]);
+        else if (!strcmp(tok[0], "default") && nt > 1 && valid_name(tok[1]))
+            snprintf(def, sizeof def, "%s", tok[1]);
+        else if (!strcmp(tok[0], "allow") && nt > 1 && n_al < MAX_ALLOW) {
+            char buf[64];
+            snprintf(buf, sizeof buf, "%s", tok[1]);
+            int bits = 32;
+            char *slash = strchr(buf, '/');
+            if (slash) {
+                *slash = 0;
+                bits = atoi(slash + 1);
+            }
+            struct in_addr ia;
+            if (inet_pton(AF_INET, buf, &ia) == 1 && bits >= 0 && bits <= 32) {
+                uint32_t mask = bits ? htonl(0xFFFFFFFFu << (32 - bits)) : 0;
+                al[n_al].net = ia.s_addr & mask;
+                al[n_al].mask = mask;
+                n_al++;
+            } else
+                logf_("config: ignoring allow %s", tok[1]);
+        } else if (!strcmp(tok[0], "path") && nt > 1 && n_want < MAX_PATHS) {
+            if (!valid_name(tok[1])) {
+                logf_("config: ignoring stream name '%s'", tok[1]);
+                continue;
+            }
+            memcpy(want[n_want].name, tok[1], strlen(tok[1]) + 1);
+            want[n_want].max = 0;
+            want[n_want].udp = 0;
+            for (int i = 2; i + 1 < nt; i += 2) {
+                if (!strcmp(tok[i], "max"))
+                    want[n_want].max = atoi(tok[i + 1]);
+                else if (!strcmp(tok[i], "udp"))
+                    want[n_want].udp = atoi(tok[i + 1]);
+            }
+            n_want++;
+        }
+    }
+    fclose(f);
+
+    if (!first && (port != cfg_port || latency != cfg_latency))
+        logf_("port or latency changed: takes effect when the hub restarts");
+    if (first) {
+        cfg_port = port;
+        cfg_latency = latency;
+    }
+    cfg_max_viewers = maxv;
+    snprintf(cfg_default, sizeof cfg_default, "%s", def);
+    memcpy(allow, al, sizeof al);
+    n_allow = n_al;
+
+    for (int p = 0; p < MAX_PATHS; p++) {
+        if (!paths[p].used)
+            continue;
+        int keep = 0;
+        for (int w = 0; w < n_want; w++)
+            if (!strcmp(want[w].name, paths[p].name))
+                keep = 1;
+        if (!keep)
+            drop_path(p);
+    }
+    for (int w = 0; w < n_want; w++) {
+        int p = find_path(want[w].name);
+        if (p < 0) {
+            for (p = 0; p < MAX_PATHS && paths[p].used; p++)
+                ;
+            if (p == MAX_PATHS)
+                break;
+            memset(&paths[p], 0, sizeof paths[p]);
+            paths[p].used = 1;
+            paths[p].udp_fd = -1;
+            paths[p].publisher = -1;
+            memcpy(paths[p].name, want[w].name, NAME_LEN);
+        }
+        paths[p].max = want[w].max;
+        if (paths[p].udp_port != want[w].udp) {
+            if (paths[p].udp_fd >= 0) {
+                srt_epoll_remove_ssock(eid, paths[p].udp_fd);
+                close(paths[p].udp_fd);
+                paths[p].udp_fd = -1;
+            }
+            if (paths[p].publisher >= 0)
+                close_conn(paths[p].publisher, "stream now fed locally");
+            paths[p].udp_port = want[w].udp;
+            if (want[w].udp > 0)
+                paths[p].udp_fd = open_udp(want[w].udp);
+        }
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------ admission */
+
+static int viewers_on(int p)
+{
+    int n = 0;
+    for (int c = 0; c < MAX_CONNS; c++)
+        if (conns[c].used && conns[c].role == ROLE_READ && (p < 0 || conns[c].path == p))
+            n++;
+    return n;
+}
+
+static int set_name(char *name, const char *src)
+{
+    if (strlen(src) >= NAME_LEN)
+        return -1;                     /* too long: never truncate into another stream's name */
+    memcpy(name, src, strlen(src) + 1);
+    return 0;
+}
+
+/* "read:gb3jt", "publish:gb3oo", "read:gb3jt:user:pass", "#!::r=gb3jt,m=publish",
+ * "gb3jt", or nothing (the default stream). Returns 0, or an SRT_REJX code. */
+static int parse_streamid(const char *sid, int *role, char *name)
+{
+    *role = ROLE_READ;
+    name[0] = 0;
+    if (!sid || !*sid) {
+        if (!cfg_default[0])
+            return SRT_REJX_BAD_REQUEST;
+        snprintf(name, NAME_LEN, "%s", cfg_default);
+        return 0;
+    }
+    char buf[512];
+    snprintf(buf, sizeof buf, "%s", sid);
+    if (!strncmp(buf, "#!::", 4)) {
+        for (char *kv = strtok(buf + 4, ","); kv; kv = strtok(NULL, ",")) {
+            char *eq = strchr(kv, '=');
+            if (!eq)
+                continue;
+            *eq = 0;
+            if (!strcmp(kv, "r") && set_name(name, eq + 1))
+                return SRT_REJX_BAD_REQUEST;
+            else if (!strcmp(kv, "m")) {
+                if (!strcmp(eq + 1, "publish"))
+                    *role = ROLE_PUBLISH;
+                else if (strcmp(eq + 1, "request"))
+                    return SRT_REJX_BAD_MODE;
+            }
+        }
+    } else {
+        char *colon = strchr(buf, ':');
+        if (colon) {
+            *colon = 0;
+            if (!strcmp(buf, "publish"))
+                *role = ROLE_PUBLISH;
+            else if (strcmp(buf, "read"))
+                return SRT_REJX_BAD_MODE;
+            char *rest = colon + 1, *end = strchr(rest, ':');
+            if (end)
+                *end = 0;
+            if (set_name(name, rest))
+                return SRT_REJX_BAD_REQUEST;
+        } else if (set_name(name, buf))
+            return SRT_REJX_BAD_REQUEST;
+    }
+    return valid_name(name) ? 0 : SRT_REJX_BAD_REQUEST;
+}
+
+static int allowed_to_publish(const struct sockaddr *sa)
+{
+    if (sa->sa_family != AF_INET)
+        return 0;
+    uint32_t ip = ((const struct sockaddr_in *)sa)->sin_addr.s_addr;
+    for (int i = 0; i < n_allow; i++)
+        if ((ip & allow[i].mask) == allow[i].net)
+            return 1;
+    return 0;
+}
+
+static uint32_t ip_of(const struct sockaddr *sa)
+{
+    return sa->sa_family == AF_INET ? ((const struct sockaddr_in *)sa)->sin_addr.s_addr : 0;
+}
+
+static int blocked(uint32_t ip)
+{
+    time_t now = time(NULL);
+    for (int i = 0; i < MAX_BLOCK; i++)
+        if (blocks[i].ip == ip && blocks[i].until > now)
+            return 1;
+    return 0;
+}
+
+static void block_ip(uint32_t ip, int seconds)
+{
+    int slot = 0;
+    time_t now = time(NULL);
+    for (int i = 0; i < MAX_BLOCK; i++) {
+        if (blocks[i].ip == ip || blocks[i].until <= now) {
+            slot = i;
+            break;
+        }
+        if (blocks[i].until < blocks[slot].until)
+            slot = i;
+    }
+    blocks[slot].ip = ip;
+    blocks[slot].until = now + seconds;
+}
+
+/* Log a refusal once a minute per address and reason. */
+static int should_log(uint32_t ip, int why)
+{
+    time_t now = time(NULL);
+    int oldest = 0;
+    for (int i = 0; i < MAX_QUIET; i++) {
+        if (quiet[i].ip == ip && quiet[i].why == why) {
+            if (now - quiet[i].at < 60)
+                return 0;
+            quiet[i].at = now;
+            return 1;
+        }
+        if (quiet[i].at < quiet[oldest].at)
+            oldest = i;
+    }
+    quiet[oldest].ip = ip;
+    quiet[oldest].why = why;
+    quiet[oldest].at = now;
+    return 1;
+}
+
+static void addr_str(const struct sockaddr *sa, char *out, size_t n)
+{
+    if (sa->sa_family == AF_INET) {
+        const struct sockaddr_in *a = (const struct sockaddr_in *)sa;
+        char ip[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &a->sin_addr, ip, sizeof ip);
+        snprintf(out, n, "%s:%d", ip, ntohs(a->sin_port));
+    } else
+        snprintf(out, n, "?");
+}
+
+/* Runs on SRT's thread, before the handshake completes: refuse early, with a reason. */
+static int on_listen(void *opaq, SRTSOCKET ns, int hsv, const struct sockaddr *peer, const char *sid)
+{
+    (void)opaq;
+    (void)hsv;
+    int role, rc;
+    char name[NAME_LEN], who[64];
+    addr_str(peer, who, sizeof who);
+    pthread_mutex_lock(&mu);
+    rc = parse_streamid(sid, &role, name);
+    int p = rc ? -1 : find_path(name);
+    if (!rc && p < 0)
+        rc = SRT_REJX_NOTFOUND;
+    if (!rc && role == ROLE_PUBLISH) {
+        if (!allowed_to_publish(peer))
+            rc = SRT_REJX_FORBIDDEN;
+        else if (paths[p].udp_port)
+            rc = SRT_REJX_CONFLICT;       /* fed locally */
+        else if (paths[p].publisher >= 0 && time(NULL) - paths[p].last_data < 3)
+            rc = SRT_REJX_CONFLICT;       /* someone is already publishing */
+    }
+    if (!rc && role == ROLE_READ) {
+        if (blocked(ip_of(peer)))
+            rc = SRT_REJX_FORBIDDEN + 1000;   /* viewers only: a block never stops a source */
+        else if (paths[p].max && viewers_on(p) >= paths[p].max)
+            rc = SRT_REJX_OVERLOAD;
+        else if (cfg_max_viewers && viewers_on(-1) >= cfg_max_viewers)
+            rc = SRT_REJX_OVERLOAD;
+    }
+    int say = rc && should_log(ip_of(peer), rc);
+    pthread_mutex_unlock(&mu);
+    if (rc) {
+        const char *why = rc == SRT_REJX_FORBIDDEN + 1000 ? "blocked from the web page"
+                        : rc == SRT_REJX_NOTFOUND ? "no such stream"
+                        : rc == SRT_REJX_FORBIDDEN ? "not allowed to publish from there"
+                        : rc == SRT_REJX_CONFLICT ? "stream already has a source"
+                        : rc == SRT_REJX_OVERLOAD ? "viewer limit reached"
+                        : "bad stream ID";
+        if (say)
+            logf_("refused %s, stream ID '%s': %s", who, sid ? sid : "", why);
+        srt_setrejectreason(ns, rc > 2000 ? SRT_REJX_FORBIDDEN : rc);
+        return -1;
+    }
+    return 0;
+}
+
+static void accept_one(void)
+{
+    struct sockaddr_storage sa;
+    int len = sizeof sa;
+    SRTSOCKET s = srt_accept(listener, (struct sockaddr *)&sa, &len);
+    if (s == SRT_INVALID_SOCK)
+        return;
+    char sid[513] = "";
+    int sl = sizeof sid - 1;
+    srt_getsockflag(s, SRTO_STREAMID, sid, &sl);
+    sid[sl > 0 ? sl : 0] = 0;
+    int role;
+    char name[NAME_LEN];
+    int p = parse_streamid(sid, &role, name) ? -1 : find_path(name);
+    int c;
+    for (c = 0; c < MAX_CONNS && conns[c].used; c++)
+        ;
+    if (p < 0 || c == MAX_CONNS) {
+        srt_close(s);
+        return;
+    }
+    if (role == ROLE_PUBLISH && paths[p].publisher >= 0)
+        close_conn(paths[p].publisher, "replaced by a new source");
+    int no = 0;
+    srt_setsockflag(s, SRTO_SNDSYN, &no, sizeof no);
+    srt_setsockflag(s, SRTO_RCVSYN, &no, sizeof no);
+    Conn *k = &conns[c];
+    memset(k, 0, sizeof *k);
+    k->used = 1;
+    k->id = next_id++;
+    k->s = s;
+    k->role = role;
+    k->path = p;
+    k->since = time(NULL);
+    addr_str((struct sockaddr *)&sa, k->addr, sizeof k->addr);
+    k->ip = ip_of((struct sockaddr *)&sa);
+    int ev = SRT_EPOLL_IN | SRT_EPOLL_ERR;
+    srt_epoll_add_usock(eid, s, &ev);
+    if (role == ROLE_PUBLISH) {
+        paths[p].publisher = c;
+        paths[p].last_data = time(NULL);
+    }
+    logf_("%s %s %s", k->addr, role == ROLE_PUBLISH ? "publishing to" : "watching", paths[p].name);
+}
+
+/* ------------------------------------------------------------ relay */
+
+static void relay(int p, const char *buf, int len)
+{
+    paths[p].bytes_in += (uint64_t)len;
+    paths[p].last_data = time(NULL);
+    for (int off = 0; off < len; off += PAYLOAD) {
+        int n = len - off < PAYLOAD ? len - off : PAYLOAD;
+        for (int c = 0; c < MAX_CONNS; c++) {
+            Conn *k = &conns[c];
+            if (!k->used || k->role != ROLE_READ || k->path != p)
+                continue;
+            if (srt_sendmsg2(k->s, buf + off, n, NULL) == SRT_ERROR) {
+                if (srt_getlasterror(NULL) == SRT_EASYNCSND)
+                    k->dropped++;
+                else
+                    close_conn(c, "connection lost");
+            }
+        }
+    }
+}
+
+static void read_publisher(int c)
+{
+    char buf[1500];
+    for (;;) {
+        int n = srt_recvmsg(conns[c].s, buf, sizeof buf);
+        if (n > 0) {
+            relay(conns[c].path, buf, n);
+            continue;
+        }
+        if (n == SRT_ERROR && srt_getlasterror(NULL) != SRT_EASYNCRCV)
+            close_conn(c, "connection lost");
+        return;
+    }
+}
+
+static void read_udp(int p)
+{
+    char buf[65536];
+    for (;;) {
+        ssize_t n = recv(paths[p].udp_fd, buf, sizeof buf, 0);
+        if (n <= 0)
+            return;
+        relay(p, buf, (int)n);
+    }
+}
+
+static void check_conn(int c)
+{
+    SRT_SOCKSTATUS st = srt_getsockstate(conns[c].s);
+    if (st == SRTS_BROKEN || st == SRTS_CLOSED || st == SRTS_NONEXIST)
+        close_conn(c, "disconnected");
+    else if (conns[c].role == ROLE_PUBLISH)
+        read_publisher(c);
+    else {
+        char junk[1500];               /* viewers send nothing: drain anything that comes */
+        while (srt_recvmsg(conns[c].s, junk, sizeof junk) > 0)
+            ;
+    }
+}
+
+/* ------------------------------------------------------------ control */
+
+static char cmdbuf[1024];
+static size_t cmdlen;
+
+static void command(char *line)
+{
+    if (!strncmp(line, "reload", 6)) {
+        load_config(0);
+        logf_("config reloaded");
+    } else if (!strncmp(line, "kick ", 5)) {
+        int id = atoi(line + 5);
+        for (int c = 0; c < MAX_CONNS; c++)
+            if (conns[c].used && conns[c].id == id)
+                close_conn(c, "disconnected from the web page");
+    } else if (!strncmp(line, "block ", 6)) {
+        int id = atoi(line + 6);
+        for (int c = 0; c < MAX_CONNS; c++)
+            if (conns[c].used && conns[c].id == id) {
+                block_ip(conns[c].ip, 3600);
+                close_conn(c, "blocked for an hour from the web page");
+            }
+    } else if (!strncmp(line, "unblock", 7)) {
+        memset(blocks, 0, sizeof blocks);
+        logf_("all blocks lifted");
+    } else if (!strncmp(line, "quit", 4))
+        stopping = 1;
+}
+
+static void read_stdin(void)
+{
+    for (int round = 0; round < 64; round++) {    /* bounded: never starve the streams */
+        ssize_t n = read(0, cmdbuf + cmdlen, sizeof cmdbuf - 1 - cmdlen);
+        if (n == 0) {
+            stopping = 1;              /* Lynx-Edge has gone: so do we */
+            return;
+        }
+        if (n < 0)
+            return;
+        cmdlen += (size_t)n;
+        cmdbuf[cmdlen] = 0;
+        char *nl;
+        while ((nl = strchr(cmdbuf, '\n'))) {
+            *nl = 0;
+            command(cmdbuf);
+            memmove(cmdbuf, nl + 1, cmdlen - (size_t)(nl + 1 - cmdbuf) + 1);
+            cmdlen -= (size_t)(nl + 1 - cmdbuf);
+        }
+        if (cmdlen >= sizeof cmdbuf - 1)
+            cmdlen = 0;
+    }
+}
+
+static void stats(void)
+{
+    static char out[65536];
+    size_t o = 0;
+    time_t now = time(NULL);
+#define PUT(...) do { if (o < sizeof out) o += (size_t)snprintf(out + o, sizeof out - o, __VA_ARGS__); } while (0)
+    int nb = 0;
+    for (int i = 0; i < MAX_BLOCK; i++)
+        if (blocks[i].until > now)
+            nb++;
+    PUT("@stats {\"port\":%d,\"max_viewers\":%d,\"blocked\":%d,\"paths\":[", cfg_port, cfg_max_viewers, nb);
+    int first = 1;
+    for (int p = 0; p < MAX_PATHS; p++) {
+        if (!paths[p].used)
+            continue;
+        PUT("%s{\"name\":\"%s\",\"max\":%d,\"local\":%s,\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
+            first ? "" : ",", paths[p].name, paths[p].max, paths[p].udp_port ? "true" : "false",
+            (unsigned long long)paths[p].bytes_in,
+            paths[p].last_data ? (long)(now - paths[p].last_data) : -1L);
+        first = 0;
+        int cf = 1;
+        for (int c = 0; c < MAX_CONNS; c++) {
+            Conn *k = &conns[c];
+            if (!k->used || k->path != p)
+                continue;
+            SRT_TRACEBSTATS b;
+            memset(&b, 0, sizeof b);
+            srt_bstats(k->s, &b, 1);
+            PUT("%s{\"id\":%d,\"role\":\"%s\",\"addr\":\"%s\",\"since\":%ld,\"mbps\":%.3f,"
+                "\"rtt_ms\":%.1f,\"lost\":%d,\"retrans\":%d,\"dropped\":%llu}",
+                cf ? "" : ",", k->id, k->role == ROLE_PUBLISH ? "publish" : "read", k->addr,
+                (long)(now - k->since),
+                k->role == ROLE_PUBLISH ? b.mbpsRecvRate : b.mbpsSendRate, b.msRTT,
+                k->role == ROLE_PUBLISH ? b.pktRcvLossTotal : b.pktSndLossTotal,
+                b.pktRetransTotal,
+                (unsigned long long)(k->dropped + (uint64_t)(k->role == ROLE_PUBLISH ? b.pktRcvDropTotal : b.pktSndDropTotal)));
+            cf = 0;
+        }
+        PUT("]}");
+    }
+    PUT("]}");
+#undef PUT
+    if (o < sizeof out)
+        logf_("%s", out);
+}
+
+static void on_signal(int sig)
+{
+    (void)sig;
+    stopping = 1;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2) {
+        fprintf(stderr, "usage: %s CONFIG\n", argv[0]);
+        return 2;
+    }
+    cfg_file = argv[1];
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    signal(SIGPIPE, SIG_IGN);
+    srt_startup();
+    srt_setloglevel(2);                /* critical only: libsrt is chatty at error level */
+    eid = srt_epoll_create();
+    if (load_config(1) < 0)
+        return 1;
+
+    listener = srt_create_socket();
+    int yes = 1, no = 0, live = SRTT_LIVE, lat = cfg_latency;
+    srt_setsockflag(listener, SRTO_TRANSTYPE, &live, sizeof live);
+    srt_setsockflag(listener, SRTO_LATENCY, &lat, sizeof lat);
+    srt_setsockflag(listener, SRTO_RCVSYN, &no, sizeof no);
+    srt_setsockflag(listener, SRTO_REUSEADDR, &yes, sizeof yes);
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)cfg_port);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (srt_bind(listener, (struct sockaddr *)&a, sizeof a) == SRT_ERROR) {
+        logf_("cannot use port %d: %s", cfg_port, srt_getlasterror_str());
+        return 1;
+    }
+    srt_listen_callback(listener, on_listen, NULL);
+    if (srt_listen(listener, 64) == SRT_ERROR) {
+        logf_("cannot listen on port %d: %s", cfg_port, srt_getlasterror_str());
+        return 1;
+    }
+    int ev = SRT_EPOLL_IN | SRT_EPOLL_ERR;
+    srt_epoll_add_usock(eid, listener, &ev);
+    fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+    ev = SRT_EPOLL_IN;
+    srt_epoll_add_ssock(eid, 0, &ev);
+    logf_("listening on :%d (UDP/SRT), latency %d ms", cfg_port, cfg_latency);
+
+    time_t last_stats = 0;
+    while (!stopping) {
+        SRTSOCKET rd[MAX_CONNS + 1], wr[MAX_CONNS + 1];
+        SYSSOCKET lrd[MAX_PATHS + 1];
+        int nrd = MAX_CONNS + 1, nwr = MAX_CONNS + 1, nlrd = MAX_PATHS + 1;
+        int r = srt_epoll_wait(eid, rd, &nrd, wr, &nwr, 200, lrd, &nlrd, NULL, NULL);
+        pthread_mutex_lock(&mu);
+        if (r > 0) {
+            for (int i = 0; i < nrd; i++) {
+                if (rd[i] == listener) {
+                    accept_one();
+                    continue;
+                }
+                for (int c = 0; c < MAX_CONNS; c++)
+                    if (conns[c].used && conns[c].s == rd[i]) {
+                        check_conn(c);
+                        break;
+                    }
+            }
+            for (int i = 0; i < nlrd; i++) {
+                if (lrd[i] == 0) {
+                    read_stdin();
+                    continue;
+                }
+                for (int p = 0; p < MAX_PATHS; p++)
+                    if (paths[p].used && paths[p].udp_fd == lrd[i])
+                        read_udp(p);
+            }
+        }
+        time_t now = time(NULL);
+        if (now != last_stats) {
+            last_stats = now;
+            for (int c = 0; c < MAX_CONNS; c++)     /* catch any close epoll didn't report */
+                if (conns[c].used) {
+                    SRT_SOCKSTATUS st = srt_getsockstate(conns[c].s);
+                    if (st == SRTS_BROKEN || st == SRTS_CLOSED || st == SRTS_NONEXIST)
+                        close_conn(c, "disconnected");
+                }
+            stats();
+        }
+        pthread_mutex_unlock(&mu);
+    }
+    logf_("stopping");
+    for (int c = 0; c < MAX_CONNS; c++)
+        if (conns[c].used)
+            srt_close(conns[c].s);
+    srt_close(listener);
+    srt_cleanup();
+    return 0;
+}
