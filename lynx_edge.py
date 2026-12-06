@@ -883,6 +883,8 @@ class Hub(Supervised):
         self.snapshot = {}
         self._prev = {}            # path -> (time, bytes_in)
         self.in_kbps = {}
+        self._cprev = {}           # connection id -> (time, bytes relayed)
+        self._ckbps = {}
 
     def _line(self, line: str) -> bool:
         if not line.startswith("@stats "):
@@ -905,6 +907,21 @@ class Hub(Supervised):
             if p.get("idle_s", -1) < 0 or p["idle_s"] > 3:
                 self.in_kbps[p["name"]] = 0.0
             self._prev[p["name"]] = (now, p["bytes_in"])
+            # Each connection's rate from the bytes the hub really relayed: the
+            # SRT library's own "sending rate" is an estimate, and read high.
+            for c in p["conns"]:
+                t0, b0 = self._cprev.get(c["id"], (now, c.get("bytes", 0)))
+                dt = now - t0
+                if dt > 0:
+                    k = (c.get("bytes", 0) - b0) * 8 / 1000 / dt
+                    old = self._ckbps.get(c["id"])
+                    self._ckbps[c["id"]] = k if old is None else old * 0.6 + k * 0.4
+                self._cprev[c["id"]] = (now, c.get("bytes", 0))
+                c["mbps"] = self._ckbps.get(c["id"], 0.0) / 1000
+        live_ids = {c["id"] for p in snap.get("paths", []) for c in p["conns"]}
+        for d in (self._cprev, self._ckbps):
+            for i in [i for i in d if i not in live_ids]:
+                d.pop(i)
         self.snapshot = snap
         out = sum(c["mbps"] for p in snap.get("paths", []) for c in p["conns"] if c["role"] == "read")
         self.stats = {"bitrate": f"{out * 1000:.1f}kbits/s", "updated": now}

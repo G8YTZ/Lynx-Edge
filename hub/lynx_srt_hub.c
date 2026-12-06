@@ -74,6 +74,7 @@ typedef struct {
     uint32_t ip;
     time_t since;
     uint64_t dropped;                  /* packets skipped: the viewer's send buffer was full */
+    uint64_t bytes;                    /* payload actually relayed to (or from) this connection */
 } Conn;
 
 typedef struct { uint32_t net, mask; } Allow;
@@ -539,7 +540,9 @@ static void relay(int p, const char *buf, int len)
             Conn *k = &conns[c];
             if (!k->used || k->role != ROLE_READ || k->path != p)
                 continue;
-            if (srt_sendmsg2(k->s, buf + off, n, NULL) == SRT_ERROR) {
+            if (srt_sendmsg2(k->s, buf + off, n, NULL) != SRT_ERROR)
+                k->bytes += (uint64_t)n;
+            else {
                 if (srt_getlasterror(NULL) == SRT_EASYNCSND)
                     k->dropped++;
                 else
@@ -555,6 +558,7 @@ static void read_publisher(int c)
     for (;;) {
         int n = srt_recvmsg(conns[c].s, buf, sizeof buf);
         if (n > 0) {
+            conns[c].bytes += (uint64_t)n;
             relay(conns[c].path, buf, n);
             continue;
         }
@@ -671,13 +675,14 @@ static void stats(void)
             memset(&b, 0, sizeof b);
             srt_bstats(k->s, &b, 1);
             PUT("%s{\"id\":%d,\"role\":\"%s\",\"addr\":\"%s\",\"since\":%ld,\"mbps\":%.3f,"
-                "\"rtt_ms\":%.1f,\"lost\":%d,\"retrans\":%d,\"dropped\":%llu}",
+                "\"rtt_ms\":%.1f,\"lost\":%d,\"retrans\":%d,\"dropped\":%llu,\"bytes\":%llu}",
                 cf ? "" : ",", k->id, k->role == ROLE_PUBLISH ? "publish" : "read", k->addr,
                 (long)(now - k->since),
                 k->role == ROLE_PUBLISH ? b.mbpsRecvRate : b.mbpsSendRate, b.msRTT,
                 k->role == ROLE_PUBLISH ? b.pktRcvLossTotal : b.pktSndLossTotal,
                 b.pktRetransTotal,
-                (unsigned long long)(k->dropped + (uint64_t)(k->role == ROLE_PUBLISH ? b.pktRcvDropTotal : b.pktSndDropTotal)));
+                (unsigned long long)(k->dropped + (uint64_t)(k->role == ROLE_PUBLISH ? b.pktRcvDropTotal : b.pktSndDropTotal)),
+                (unsigned long long)k->bytes);
             cf = 0;
         }
         PUT("]}");
