@@ -134,6 +134,8 @@ in ffplay, mpv or any SRT player that sends a stream ID. VLC often drops the `?s
 
 **Another repeater sends its stream in** by calling the edge box from an allowed network: an SRT output (Lynx-Edge or Lynx-Tx) as **Caller** to the edge box's address, port 8890, stream ID `publish:gb3oo`. A second source for the same stream is refused while the first is sending.
 
+**One programme per stream:** Lynx-Tx sends two programmes (the repeater and the carousel of stills). For simple players and Lynx on Enigma2, also send each programme on its own: add an SRT output per programme, **Caller** to `127.0.0.1` port 8890, **Copy**, with **Programme** set to 1 (stream ID `publish:gb3jt-1`) or 2 (`publish:gb3jt-2`), and add `gb3jt-1, gb3jt-2` to **Streams from other repeaters**. Each carries its own guide and the time; `read:gb3jt` still has everything.
+
 **On the dashboard,** each stream shows its viewer URL (with a Copy button), whether it's on air, and who's watching: address, how long, rate, round trip and lost packets. **Disconnect** drops a viewer (most players reconnect); **Block 1 h** drops them and refuses that address for an hour.
 
 It runs on Linux. Lynx-Edge builds the hub (`hub/lynx_srt_hub.c`, using the SRT library) the first time it's needed; the installer adds what it needs. If another server, such as MediaMTX, already has the port, the hub's log says so.

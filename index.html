@@ -423,7 +423,7 @@ const OUT_FIELDS = {
          ["latency_ms","Latency ms","number"],["passphrase","Passphrase (10 to 79 chars)","password"],
          ["streamid","Stream ID"],
          ["video","Video","select:copy=Copy (as transmitted)|hevc_qsv=H.265 Quick Sync (Intel GPU)|h264_qsv=H.264 Quick Sync (Intel GPU)|libx264=H.264 software"],
-         ["programme","Programme (re-encode only)","prog"],
+         ["programme","Programme","prog"],
          ["scale","Output resolution (16:9, re-encode only)","select:source=Same as source|2160=2160p UHD|1080=1080p|720=720p"],
          ["video_bitrate_k","Video kb/s (re-encode only)","number"],["gop","GOP frames","number"],
          ["extra_args","Extra ffmpeg args","wide"]]
@@ -495,7 +495,10 @@ function applyGrey(i) {
   const autoCopy = type === "srt" && video.value === "hevc_qsv" && scale && scale.value === "source";
   if (scale) scale.disabled = copy;
   const prog = q("programme");
-  if (prog) prog.disabled = type === "srt" && (copy || autoCopy);
+  if (prog && type === "srt" && prog.options.length) {
+    // Copy takes every programme, or the one chosen with its own guide.
+    prog.options[0].text = (copy || autoCopy) ? "All programmes (as transmitted)" : "Automatic (the first programme)";
+  }
   ["video_bitrate_k", "gop"].forEach(f => { const el = q(f); if (el) el.disabled = copy || autoCopy; });
   const mode = q("mode"), host = q("host");
   const listen = mode && mode.value === "listener";
@@ -503,7 +506,7 @@ function applyGrey(i) {
   const note = document.getElementById("note-" + i);
   const ip = location.hostname, port = (q("port") || {}).value;
   const listenNote = listen ? ` Listener: viewers open srt://${ip}:${port} (one viewer at a time; for many, use Public viewing).` : "";
-  note.textContent = (copy ? "Copy: the stream goes out exactly as transmitted, every programme included, so programme, resolution, bitrate and GOP don't apply."
+  note.textContent = (copy ? "Copy: the stream goes out exactly as transmitted: every programme, or only the one chosen (with its guide and the time). Resolution, bitrate and GOP don't apply."
     : autoCopy ? "Same as source in H.265: no point re-encoding, so this output copies the stream as transmitted."
     : "") + listenNote;
 }

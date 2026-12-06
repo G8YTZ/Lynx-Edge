@@ -39,7 +39,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.13.1"
+VERSION = "0.13.2"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -332,8 +332,14 @@ def output_cmd(oid: str) -> list:
     o = find_output(oid)
     if tsp_copy(o):
         listen = o.get("mode", "caller") == "listener"
+        # A programme chosen: that one alone, with its PAT, PMT, SDT, guide
+        # (EIT now/next and schedule) and the time, so a simple player or an
+        # Enigma2 box gets the right picture and sound (Justin, 6 Dec 2026:
+        # gb3jt-1 and gb3jt-2 on the public viewing hub). 0: every programme.
+        prog = int(o.get("programme", 0) or 0)
+        zap = ["-P", "zap", str(prog), "--eit", "--ignore-absent"] if prog else []
         return ([tsp_bin(), "-I", "ip", str(fan_port(oid)), "--local-address", "127.0.0.1",
-                 "--buffer-size", "4000000"] + TSP_RATE + ["-O", "srt"]
+                 "--buffer-size", "4000000"] + zap + TSP_RATE + ["-O", "srt"]
                 + tsp_srt_args("listener" if listen else "caller", "" if listen else o["host"],
                                o["port"], o.get("latency_ms", 500),
                                o.get("passphrase", ""), o.get("streamid", "")))
