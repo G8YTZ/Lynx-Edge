@@ -820,8 +820,16 @@ def hub_bin():
     if fresh:
         return str(HUB_BIN)
     if not HUB_SRC.exists():
-        _hub_build["error"] = "hub/lynx_srt_hub.c is missing"
-        return None
+        # An update from v0.12 or earlier doesn't know about this file: fetch it.
+        try:
+            url = UPDATE_VERSION_URL.rsplit("/", 1)[0] + "/hub/lynx_srt_hub.c"
+            with urllib.request.urlopen(url, timeout=20) as r:
+                src = r.read()
+            HUB_DIR.mkdir(exist_ok=True)
+            HUB_SRC.write_bytes(src)
+        except Exception as e:
+            _hub_build["error"] = f"hub/lynx_srt_hub.c is missing and couldn't be fetched ({e})"
+            return None
     if time.time() - _hub_build["tried"] < 60:
         return str(HUB_BIN) if HUB_BIN.exists() else None
     _hub_build["tried"] = time.time()
