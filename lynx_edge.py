@@ -896,7 +896,9 @@ class Hub(Supervised):
             snap = json.loads(line[7:])
         except ValueError:
             return True
-        now = time.time()
+        # The hub's own clock: lines can arrive in bunches, and timing them on
+        # arrival made a rate out of a second's bytes over a few milliseconds.
+        now = snap["t_ms"] / 1000 if "t_ms" in snap else time.time()
         for p in snap.get("paths", []):
             t0, b0 = self._prev.get(p["name"], (now, p["bytes_in"]))
             dt = now - t0
@@ -924,7 +926,7 @@ class Hub(Supervised):
                 d.pop(i)
         self.snapshot = snap
         out = sum(c["mbps"] for p in snap.get("paths", []) for c in p["conns"] if c["role"] == "read")
-        self.stats = {"bitrate": f"{out * 1000:.1f}kbits/s", "updated": now}
+        self.stats = {"bitrate": f"{out * 1000:.1f}kbits/s", "updated": time.time()}
         return True
 
     def view(self) -> dict:

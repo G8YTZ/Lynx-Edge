@@ -656,7 +656,10 @@ static void stats(void)
     for (int i = 0; i < MAX_BLOCK; i++)
         if (blocks[i].until > now)
             nb++;
-    PUT("@stats {\"port\":%d,\"max_viewers\":%d,\"blocked\":%d,\"paths\":[", cfg_port, cfg_max_viewers, nb);
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    PUT("@stats {\"t_ms\":%lld,\"port\":%d,\"max_viewers\":%d,\"blocked\":%d,\"paths\":[",
+        (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000, cfg_port, cfg_max_viewers, nb);
     int first = 1;
     for (int p = 0; p < MAX_PATHS; p++) {
         if (!paths[p].used)
