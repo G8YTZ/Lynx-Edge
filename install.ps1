@@ -33,7 +33,10 @@ $ProgressPreference = "SilentlyContinue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $RepoZip = "https://github.com/G8YTZ/Lynx-Edge/archive/refs/heads/main.zip"
-$FfmpegZip = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.zip"
+# gyan.dev now publishes its full build as .7z only, so: the full build as a
+# .zip from Gyan's GitHub releases, else the essentials .zip (which has SRT too).
+$FfmpegRelease = "https://api.github.com/repos/GyanD/codexffmpeg/releases/latest"
+$FfmpegZipFallback = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
 $NssmZip = "https://nssm.cc/release/nssm-2.24.zip"
 $PythonExe = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe"
 $AppFiles = @("lynx_edge.py", "index.html", "lynx_edge_config.example.json", "start_lynx_edge.bat", "README.md")
@@ -183,9 +186,16 @@ if (-not $ffmpeg) {
         Warn "C:\ffmpeg exists but has no ffmpeg with SRT: installing to C:\ffmpeg-lynx instead"
         $ffDir = "C:\ffmpeg-lynx"
     } else { $ffDir = "C:\ffmpeg" }
-    Warn "Downloading the gyan.dev full build (about 200 MB)..."
     $zip = Join-Path $env:TEMP "ffmpeg.zip"; $tmp = Join-Path $env:TEMP "ffmpeg-tmp"
-    Invoke-WebRequest $FfmpegZip -OutFile $zip
+    $url = $null
+    try {
+        $rel = Invoke-RestMethod $FfmpegRelease -Headers @{ "User-Agent" = "Lynx-Edge-installer" }
+        $asset = $rel.assets | Where-Object { $_.name -like "*full_build.zip" -and $_.name -notlike "*shared*" } | Select-Object -First 1
+        if ($asset) { $url = $asset.browser_download_url }
+    } catch { }
+    if ($url) { Warn "Downloading the gyan.dev full build, $($rel.tag_name) (about 200 MB)..." }
+    else { $url = $FfmpegZipFallback; Warn "Downloading the gyan.dev essentials build (about 110 MB)..." }
+    Invoke-WebRequest $url -OutFile $zip
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
     Expand-Archive $zip $tmp -Force
     Move-Item (Get-ChildItem $tmp -Directory | Select-Object -First 1).FullName $ffDir
