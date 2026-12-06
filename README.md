@@ -138,6 +138,16 @@ in ffplay, mpv or any SRT player that sends a stream ID. VLC often drops the `?s
 
 It runs on Linux. Lynx-Edge builds the hub (`hub/lynx_srt_hub.c`, using the SRT library) the first time it's needed; the installer adds what it needs. If another server, such as MediaMTX, already has the port, the hub's log says so.
 
+## Two feeds on one box
+
+A Lynx-Edge has one input. For a second repeater's feed on the same box (a distribution box taking GB3OO and GB3JT, each with its own BATC stream), install a second Lynx-Edge beside the first:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/install.sh | LYNX_EDGE_INSTANCE=gb3oo LYNX_EDGE_GUI_PORT=8082 LYNX_EDGE_SRT_PORT=9000 bash
+```
+
+It lives in `~/lynx-edge-gb3oo`, runs as the `lynx-edge-gb3oo` service, and has its own web page (8082), SRT input (9000) and internal ports, so the two never meet. SNMP and Public viewing stay with the first one: to show the second feed to viewers, give the second Lynx-Edge an SRT output as **Caller** to `127.0.0.1`, port 8890, stream ID `publish:gb3oo`, and add `gb3oo` to the first one's **Streams from other repeaters**.
+
 ## Updating
 
 When a newer version is on GitHub, the dashboard shows an **Update** button. Click it: Lynx-Edge downloads the new version, checks it, keeps a backup of the current files in `backup\`, swaps them in and restarts. Your settings are never touched. **Check for updates** at the bottom of the page asks GitHub straight away.

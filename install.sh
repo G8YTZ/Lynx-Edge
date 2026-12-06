@@ -4,6 +4,12 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/install.sh | bash
 #
+# A second Lynx-Edge on the same box (one input each, for example a second
+# repeater's feed on a distribution box), in ~/lynx-edge-gb3oo as the
+# lynx-edge-gb3oo service, web page on 8082, SRT input on 9000:
+#
+#   curl -fsSL .../install.sh | LYNX_EDGE_INSTANCE=gb3oo LYNX_EDGE_GUI_PORT=8082 LYNX_EDGE_SRT_PORT=9000 bash
+#
 # Run it as your normal user (it uses sudo where it must). Running it again
 # updates the files and keeps your settings. It:
 #   - installs Python with FastAPI and uvicorn, ffmpeg (with SRT) and TSDuck
@@ -14,7 +20,14 @@
 set -euo pipefail
 
 REPO="https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main"
-DIR="${LYNX_EDGE_DIR:-$HOME/lynx-edge}"
+INSTANCE="${LYNX_EDGE_INSTANCE:-}"
+if [ -n "$INSTANCE" ]; then
+    case "$INSTANCE" in *[!a-z0-9-]*) echo "LYNX_EDGE_INSTANCE: lower case letters, digits and - only"; exit 1;; esac
+    SERVICE="lynx-edge-$INSTANCE"
+else
+    SERVICE="lynx-edge"
+fi
+DIR="${LYNX_EDGE_DIR:-$HOME/$SERVICE}"
 FILES="lynx_edge.py index.html lynx_edge_config.example.json README.md install.sh install.ps1 start_lynx_edge.bat"
 WARN=()
 
@@ -126,6 +139,27 @@ chmod +x "$DIR/install.sh"
 if [ ! -f "$DIR/lynx_edge_config.json" ]; then
     cp "$DIR/lynx_edge_config.example.json" "$DIR/lynx_edge_config.json"
     ok "New config from the example (all outputs off)"
+    if [ -n "$INSTANCE" ]; then
+        # A second instance: its own web page, SRT input and internal ports;
+        # SNMP and public viewing stay with the first one.
+        N=$(ls -d /etc/systemd/system/lynx-edge-*.service 2>/dev/null | wc -l)
+        GUIP="${LYNX_EDGE_GUI_PORT:-$((8082 + N))}"
+        SRTP="${LYNX_EDGE_SRT_PORT:-$((9000 + N))}"
+        BASE="$((10200 + 200 * N))"
+        python3 - "$DIR/lynx_edge_config.json" "$GUIP" "$SRTP" "$BASE" "$INSTANCE" <<'PY'
+import json, sys
+p, gui, srt, base, name = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
+c = json.load(open(p))
+c["http_port"] = gui
+c["internal_port_base"] = base
+c["input"]["port"] = srt
+c["input"]["name"] = f"Lynx-Edge-{name.upper()}"
+c.setdefault("snmp", {})["enabled"] = False
+c.setdefault("hub", {})["enabled"] = False
+json.dump(c, open(p, "w"), indent=2)
+PY
+        ok "Second instance '$INSTANCE': web page on $GUIP, SRT input on $SRTP, internal ports from $BASE"
+    fi
 else
     ok "Kept your settings"
 fi
@@ -137,9 +171,9 @@ ok "Config: GUI port $GUI_PORT, SRT tap port $SRT_PORT"
 step "Service"
 G=""; for g in render video; do getent group "$g" >/dev/null && G="$G $g"; done
 GROUPS_LINE=""; [ -n "$G" ] && GROUPS_LINE="SupplementaryGroups=${G# }"
-sudo tee /etc/systemd/system/lynx-edge.service >/dev/null <<EOF
+sudo tee "/etc/systemd/system/$SERVICE.service" >/dev/null <<EOF
 [Unit]
-Description=Lynx-Edge: one SRT feed in, several independent streams out
+Description=Lynx-Edge${INSTANCE:+ ($INSTANCE)}: one SRT feed in, several independent streams out
 Wants=network-online.target
 After=network-online.target
 
@@ -158,20 +192,24 @@ Environment=PYTHONUNBUFFERED=1
 WantedBy=multi-user.target
 EOF
 sudo systemctl daemon-reload
-sudo systemctl enable lynx-edge >/dev/null 2>&1
-sudo systemctl restart lynx-edge
-ok "lynx-edge service enabled and started"
+sudo systemctl enable "$SERVICE" >/dev/null 2>&1
+sudo systemctl restart "$SERVICE"
+ok "$SERVICE service enabled and started"
 
 # ------------------------------------------------------------------ firewall
 step "Firewall"
 if command -v ufw >/dev/null && sudo ufw status | grep -q 'Status: active'; then
-    sudo ufw allow "$GUI_PORT/tcp" >/dev/null
-    sudo ufw allow "$SRT_PORT/udp" >/dev/null
-    sudo ufw allow 9100:9199/udp >/dev/null
-    sudo ufw allow 161/udp >/dev/null
-    HUB_PORT=$(python3 -c "import json;print((json.load(open('$DIR/lynx_edge_config.json')).get('hub') or {}).get('port',8890))")
-    sudo ufw allow "$HUB_PORT/udp" >/dev/null
-    ok "ufw: allowed TCP $GUI_PORT, UDP $SRT_PORT, 9100-9199, $HUB_PORT (public viewing) and 161"
+    # The web page, the SRT input and SNMP from private networks only; only
+    # public viewing faces the world. Rules you've added yourself are kept.
+    for NET in 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12; do
+        sudo ufw allow from "$NET" to any port "$GUI_PORT" proto tcp >/dev/null
+        sudo ufw allow from "$NET" to any port "$SRT_PORT" proto udp >/dev/null
+        sudo ufw allow from "$NET" to any port 161 proto udp >/dev/null
+    done
+    HUB_ON=$(python3 -c "import json;h=json.load(open('$DIR/lynx_edge_config.json')).get('hub') or {};print(h.get('port',8890) if h.get('enabled') else '')")
+    [ -n "$HUB_ON" ] && sudo ufw allow "$HUB_ON/udp" >/dev/null
+    ok "ufw: TCP $GUI_PORT, UDP $SRT_PORT and 161 from private networks${HUB_ON:+; UDP $HUB_ON (public viewing) from anywhere}"
+    ok "An SRT feed from a public address needs its own rule: sudo ufw allow from ADDRESS to any port $SRT_PORT proto udp"
 else
     ok "No host firewall active (use your router's for anything facing the internet)"
 fi
@@ -185,7 +223,7 @@ for i in $(seq 1 15); do
     fi
     sleep 1
 done
-[ -z "${V:-}" ] && warn "Lynx-Edge did not answer: see  journalctl -u lynx-edge -n 50"
+[ -z "${V:-}" ] && warn "Lynx-Edge did not answer: see  journalctl -u $SERVICE -n 50"
 
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 echo

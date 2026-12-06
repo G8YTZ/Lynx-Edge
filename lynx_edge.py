@@ -39,7 +39,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.13.0"
+VERSION = "0.13.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1589,7 +1589,18 @@ def api_log(key: str):
     return {"log": list(p.log)}
 
 
+def set_internal_ports(base: int) -> None:
+    """Internal UDP ports: base (meter), base+1 .. base+99 (outputs), base+100
+    (hub). A second Lynx-Edge on the same box sets internal_port_base apart
+    (10200, say). Read once at start: a change needs a restart."""
+    global METER_PORT, FANOUT_BASE_PORT, HUB_UDP_PORT
+    METER_PORT = base
+    FANOUT_BASE_PORT = base + 1
+    HUB_UDP_PORT = FANOUT_BASE_PORT + 99
+
+
 if __name__ == "__main__":
     cfg = load_config()
+    set_internal_ports(int(cfg.get("internal_port_base", 10000)))
     uvicorn.run(app, host=cfg.get("http_host", "0.0.0.0"),
                 port=int(cfg.get("http_port", 8081)), log_level="warning")

@@ -24,7 +24,7 @@ Moves off the ATEM and onto Lynx-Edge.
 
 ## 2. Two inputs on the distribution box
 
-One Lynx-Edge has one input. When GB3OO and GB3JT both feed Honywood and each needs its own BATC stream: two Lynx-Edge instances on the box (each with its own GUI port), or more than one input in one Lynx-Edge.
+Done (v0.13.1): a second Lynx-Edge on the same box, from the installer (`LYNX_EDGE_INSTANCE=gb3oo`), with its own web page, SRT input and internal ports. GB3OO's feed comes in over the public internet as SRT (encrypted with a passphrase), to a port forwarded to the distribution box from GB3OO's fixed address only; no VPN in the path.
 
 ## 3. Data used per month
 
