@@ -136,13 +136,23 @@ else
     ok "Downloaded the latest Lynx-Edge from GitHub"
 fi
 chmod +x "$DIR/install.sh"
+NEWCFG=""
 if [ ! -f "$DIR/lynx_edge_config.json" ]; then
     cp "$DIR/lynx_edge_config.example.json" "$DIR/lynx_edge_config.json"
     ok "New config from the example (all outputs off)"
-    if [ -n "$INSTANCE" ]; then
+    NEWCFG=1
+else
+    ok "Kept your settings"
+fi
+# A second instance still on the first one's web port (a new config, or one
+# left by an installer that stopped half way) gets its own ports.
+if [ -n "$INSTANCE" ] && { [ -n "$NEWCFG" ] || [ "$(python3 -c "import json;print(json.load(open('$DIR/lynx_edge_config.json')).get('http_port',8081))")" = "8081" ]; }; then
+    {
         # A second instance: its own web page, SRT input and internal ports;
         # SNMP and public viewing stay with the first one.
-        N=$(ls -d /etc/systemd/system/lynx-edge-*.service 2>/dev/null | wc -l)
+        # Other second instances already here (none is fine: with pipefail a
+        # bare ls of an unmatched glob stopped the installer here, 6 Dec 2026).
+        N=$({ find /etc/systemd/system -maxdepth 1 -name 'lynx-edge-*.service' ! -name "$SERVICE.service" 2>/dev/null || true; } | wc -l)
         GUIP="${LYNX_EDGE_GUI_PORT:-$((8082 + N))}"
         SRTP="${LYNX_EDGE_SRT_PORT:-$((9000 + N))}"
         BASE="$((10200 + 200 * N))"
@@ -159,9 +169,7 @@ c.setdefault("hub", {})["enabled"] = False
 json.dump(c, open(p, "w"), indent=2)
 PY
         ok "Second instance '$INSTANCE': web page on $GUIP, SRT input on $SRTP, internal ports from $BASE"
-    fi
-else
-    ok "Kept your settings"
+    }
 fi
 GUI_PORT=$(python3 -c "import json;print(json.load(open('$DIR/lynx_edge_config.json')).get('http_port',8081))")
 SRT_PORT=$(python3 -c "import json;print(json.load(open('$DIR/lynx_edge_config.json'))['input'].get('port',9000))")
