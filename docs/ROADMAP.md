@@ -1,0 +1,36 @@
+# Lynx-Edge road map
+
+Agreed with Justin G8YTZ, December 2026.
+
+## How a repeater group uses it
+
+- **Site box** (at the repeater; Windows or Linux): Takes Lynx-Tx locally and sends one SRT stream off site. With a data cap at the site (GB3OO's is 1 TB a month), that one stream is all that leaves.
+- **Distribution box** (Linux, where the bandwidth is; Honywood for GB3OO and GB3JT): Takes that stream on its input and does the rest: BATC, other outputs, and Public viewing for the audience.
+
+Which box does what is the user's choice; both run the same software.
+
+## 1. Recording
+
+Moves off the ATEM and onto Lynx-Edge.
+
+- **Where:** On whichever Lynx-Edge the user chooses; most will record on the site box, so a broken internet link never costs a recording. GB3OO records on site.
+- **What:** The stream as transmitted, copied, never re-encoded: H.265, every programme and the 5.1 sound, at half the size of today's H.264 recordings.
+- **How:** Cut into segments (about 10 minutes), so a failure loses one segment at most; a folder on the box with a size or age limit, oldest removed first.
+- **When:** Settings for always, or only while someone is on input (the logbook's signal, so a recording can carry the callsign): to decide.
+- **Later, if wanted:** Gap-fill sync. The distribution box records the live stream and asks the site box only for the stretches it missed, so nothing crosses a capped link twice.
+
+## 2. Two inputs on the distribution box
+
+One Lynx-Edge has one input. When GB3OO and GB3JT both feed Honywood and each needs its own BATC stream: two Lynx-Edge instances on the box (each with its own GUI port), or more than one input in one Lynx-Edge.
+
+## 3. Data used per month
+
+On each output: data sent this month against a cap the user sets (GB3OO: 1 TB), with a warning before it's reached.
+
+## 4. Public viewing on Windows
+
+The hub is Linux only today. Only needed if a Windows box is ever the distribution box.
+
+## Also
+
+- Lynx for Enigma2: the Public viewing streams as channels (`srt://watch.lynx-datv.uk:8890?streamid=read:gb3oo`), if the box's player takes SRT with a stream ID.
