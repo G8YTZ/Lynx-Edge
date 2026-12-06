@@ -206,7 +206,9 @@ ok "$SERVICE service enabled and started"
 
 # ------------------------------------------------------------------ firewall
 step "Firewall"
-if command -v ufw >/dev/null && sudo ufw status | grep -q 'Status: active'; then
+# ufw lives in /usr/sbin, which a normal user's PATH on Debian leaves out.
+UFW=$(command -v ufw || ls /usr/sbin/ufw /sbin/ufw 2>/dev/null | head -1 || true)
+if [ -n "$UFW" ] && sudo "$UFW" status | grep -q 'Status: active'; then
     # The web page, the SRT input and SNMP from private networks only; only
     # public viewing faces the world. Rules you've added yourself are kept.
     for NET in 192.168.0.0/16 10.0.0.0/8 172.16.0.0/12; do
