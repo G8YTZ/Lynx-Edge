@@ -905,7 +905,7 @@ class Hub(Supervised):
             if dt > 0:
                 k = (p["bytes_in"] - b0) * 8 / 1000 / dt
                 old = self.in_kbps.get(p["name"], 0.0)
-                self.in_kbps[p["name"]] = k if not old else old * 0.6 + k * 0.4
+                self.in_kbps[p["name"]] = k if not old else old * 0.7 + k * 0.3   # as the input meter
             if p.get("idle_s", -1) < 0 or p["idle_s"] > 3:
                 self.in_kbps[p["name"]] = 0.0
             self._prev[p["name"]] = (now, p["bytes_in"])
@@ -917,7 +917,7 @@ class Hub(Supervised):
                 if dt > 0:
                     k = (c.get("bytes", 0) - b0) * 8 / 1000 / dt
                     old = self._ckbps.get(c["id"])
-                    self._ckbps[c["id"]] = k if old is None else old * 0.6 + k * 0.4
+                    self._ckbps[c["id"]] = k if old is None else old * 0.7 + k * 0.3
                 self._cprev[c["id"]] = (now, c.get("bytes", 0))
                 c["mbps"] = self._ckbps.get(c["id"], 0.0) / 1000
         live_ids = {c["id"] for p in snap.get("paths", []) for c in p["conns"]}
