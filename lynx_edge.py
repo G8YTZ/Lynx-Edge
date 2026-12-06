@@ -39,7 +39,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException
 from fastapi.responses import FileResponse
 
-VERSION = "0.13.2"
+VERSION = "0.13.3"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -780,6 +780,32 @@ class Fanout:
 meter = None
 
 
+def copy_media(o: dict, sm: dict) -> dict:
+    """What a TSDuck copy sends: the whole stream, or with a programme
+    chosen only that one, with its own codecs (the card said "2 programmes"
+    and the first programme's sound on a copy of programme 2)."""
+    try:
+        n = int(o.get("programme") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    progs = meter.program_list() if meter else []
+    if not n or not sm or not progs:
+        return sm
+    p = next((x for x in progs if x["number"] == n), None)
+    if p is None:
+        return sm
+    if n == progs[0]["number"]:                 # the one sm describes, sizes and all
+        return {k: v for k, v in sm.items() if k != "programmes"}
+    m = {}
+    if p["video"]:
+        m["video"] = {"codec": p["video"]}
+    if p["audio"]:
+        m["audio"] = {"codec": p["audio"]}
+    else:
+        m["no_sound"] = True
+    return m
+
+
 def kbps_of(bitrate) -> float:
     m = re.match(r"([\d.]+)\s*kbits/s", str(bitrate or ""))
     return float(m.group(1)) if m else 0.0
@@ -1485,7 +1511,7 @@ def api_status():
                             else f"{o['host']}:{o['port']}"))
             st["engine"] = "TSDuck" if tsp_copy(o) else "ffmpeg"
             if tsp_copy(o):
-                st["media"] = {"in": sm, "out": sm if st["state"] == "live" else {}}
+                st["media"] = {"in": sm, "out": copy_media(o, sm) if st["state"] == "live" else {}}
             outs.append(st)
         i = cfg["input"]
         inp = ingest.status()

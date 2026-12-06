@@ -181,6 +181,7 @@ function fmtMedia(m, short) {
     let lay = (m.audio.layout || "").replace(/\(.*\)/, "");
     parts.push(`${CODEC[m.audio.codec] || m.audio.codec.toUpperCase()} ${lay}`.trim());
   }
+  if (m.no_sound) parts.push("no sound");
   if (m.programmes > 1) parts.push(short ? `${m.programmes} prog.` : `${m.programmes} programmes`);
   return parts.join(" · ");
 }
