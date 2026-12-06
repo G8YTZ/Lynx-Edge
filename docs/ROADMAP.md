@@ -15,8 +15,11 @@ Moves off the ATEM and onto Lynx-Edge.
 
 - **Where:** On whichever Lynx-Edge the user chooses; most will record on the site box, so a broken internet link never costs a recording. GB3OO records on site.
 - **What:** The stream as transmitted, copied, never re-encoded: H.265, every programme and the 5.1 sound, at half the size of today's H.264 recordings.
-- **How:** Cut into segments (about 10 minutes), so a failure loses one segment at most; a folder on the box with a size or age limit, oldest removed first.
-- **When:** Settings for always, or only while someone is on input (the logbook's signal, so a recording can carry the callsign): to decide.
+- **One file per transmission:** Starts when someone comes on input, stops after about 30 s off. A transport stream is playable up to its last packet, so a crash loses a second or two, not the file.
+- **Split at 30 minutes** for long transmissions only (nets, tests); the parts are joined end to end (no re-encoding, seconds) when the transmission ends, and deleted once the joined file checks out.
+- **Named** by start time and callsign from the logbook: `2026-12-06_0847_G4XAT.ts`.
+- **Kept** in a folder on the box with a size or age limit, oldest removed first.
+- **Or always on,** if the user prefers: 30-minute files on the clock, nothing to join.
 - **Later, if wanted:** Gap-fill sync. The distribution box records the live stream and asks the site box only for the stretches it missed, so nothing crosses a capped link twice.
 
 ## 2. Two inputs on the distribution box
