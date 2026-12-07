@@ -233,7 +233,12 @@ function drawDiagram(st) {
     const state = pv.state !== "live" ? pv.state : (pv.viewers ? "live" : "waiting");
     outs.push({hub: true, state, name: "Public viewing",
       engine: "SRT hub", fan_port: local ? 10100 : null,
-      sub: pv.streams.length ? pv.streams.map(x => x.name + (x.on_air ? "" : " (off)")).join(" · ") : "no streams",
+      // A count fits the box however many repeaters there are; the names are
+      // in the Public viewing card below (the list ran out of the box).
+      sub: pv.streams.length ? (() => {
+        const on = pv.streams.filter(x => x.on_air).length, n = pv.streams.length;
+        return `${n} stream${n === 1 ? "" : "s"}: ${on} live` + (n > on ? `, ${n - on} waiting` : "");
+      })() : "no streams",
       bitrate: pv.out_mbps ? (pv.out_mbps * 1000).toFixed(1) + "kbits/s" : "",
       target: `:${pv.port}` + (others.length ? ` · ${others.length} from other repeaters` : ""),
       st2: pv.state !== "live" ? pv.state.toUpperCase()
