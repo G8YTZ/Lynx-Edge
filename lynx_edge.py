@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.16.0"
+VERSION = "0.16.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -511,7 +511,10 @@ class Supervised:
                 self.add_log("restarting")
             else:
                 self.restarts += 1
-                backoff = 1 if ran > 30 else min(max(backoff, 1) * 2, 10)
+                # A link that ran for a few seconds goes straight back: every
+                # second waiting is a second of dead picture downstream. Only
+                # one that fails at once backs off, to 10 s at most.
+                backoff = 1 if ran > 5 else min(max(backoff, 1) * 2, 10)
                 self.add_log(f"exited (code {rc}), retry in {backoff} s")
             self._sleep(backoff)
 

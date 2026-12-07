@@ -248,11 +248,15 @@ function drawDiagram(st) {
   const n = Math.max(outs.length, 1);
   const rowH = 86, H = Math.max(200, n * rowH + 40), W = 1120;
   const midY = H / 2, inp = st.input;
+  // A line too long for its box is squeezed to fit rather than spilling over
+  // the edge (12 px text runs at about 6.6 px a character).
+  const fit = (t, w) => String(t || "").length * 6.6 > w - 16
+    ? ` textLength="${w - 16}" lengthAdjust="spacingAndGlyphs"` : "";
   const box = (x, y, w, h, title, sub, sub2, colour) => `
     <rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="#26262c" stroke="${colour}" stroke-width="2"/>
     <text x="${x + w/2}" y="${y + 24}" fill="#f2f2f4" font-size="15" font-weight="700" text-anchor="middle">${esc(title)}</text>
-    <text x="${x + w/2}" y="${y + 44}" fill="#9a9aa6" font-size="12" text-anchor="middle">${esc(sub)}</text>
-    ${sub2 ? `<text x="${x + w/2}" y="${y + 61}" fill="#9a9aa6" font-size="12" text-anchor="middle">${esc(sub2)}</text>` : ""}`;
+    <text x="${x + w/2}" y="${y + 44}" fill="#9a9aa6" font-size="12" text-anchor="middle"${fit(sub, w)}>${esc(sub)}</text>
+    ${sub2 ? `<text x="${x + w/2}" y="${y + 61}" fill="#9a9aa6" font-size="12" text-anchor="middle"${fit(sub2, w)}>${esc(sub2)}</text>` : ""}`;
   const wire = (x1, y1, x2, y2, colour, label, dashed) => {
     const mx = (x1 + x2) / 2;
     return `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}" fill="none" stroke="${colour}" stroke-width="3" ${dashed ? 'stroke-dasharray="6 6"' : ""}/>
