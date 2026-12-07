@@ -259,7 +259,7 @@ To use them:
 |---|---|---|
 | [`lynx_edge_box_package.yaml`](docs/home-assistant/lynx_edge_box_package.yaml) | A Home Assistant package: the box-wide SNMP sensors (each feed, each output, Public viewing, viewers per repeater) and their states in words | `config/packages/`, with `homeassistant: packages: !include_dir_named packages` in `configuration.yaml` |
 | [`lynx_edge_box_view.yaml`](docs/home-assistant/lynx_edge_box_view.yaml) | A whole view: a live diagram of how the repeaters reach BATC and the viewers, a column per repeater, Public viewing, the box, and 24-hour graphs | A new view, edited in YAML |
-| [`lynx_edge_box_flow.svg`](docs/home-assistant/lynx_edge_box_flow.svg) | The diagram's picture | `config/www/lynx/` (restart once if `www` is new) |
+| [`flow/`](docs/home-assistant/flow/) | The diagram's pictures: the fixed part, and each link and the box's border in green, amber, red and grey, laid over it by state (green all well, amber a problem that leaves the rest working, red that part down, grey no reply) | `config/www/lynx/flow/` (restart once if `www` is new): in Home Assistant's terminal, `mkdir -p /config/www/lynx/flow && cd /config/www/lynx/flow && for f in $(curl -fsSL https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/docs/home-assistant/flow/FILES); do curl -fsSLO https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/docs/home-assistant/flow/$f; done` |
 
 Output and stream sensors go by position (the box's feeds in tab order, each feed's outputs in Config order, the streams in Public viewing's order), so adding or reordering moves the numbers on; the package's comments list them.
 

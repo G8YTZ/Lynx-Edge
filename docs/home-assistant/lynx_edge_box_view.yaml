@@ -2,7 +2,7 @@
 # Dashboard, three dots, Edit dashboard, add a view, then the view's three
 # dots, Edit in YAML, and paste all of this in place of what is there.
 # Core cards only; needs packages/lynx_edge_box_package.yaml, and the diagram
-# lynx_edge_box_flow.svg saved as config/www/lynx/lynx_edge_box_flow.svg.
+# the pictures in flow/ saved in config/www/lynx/flow/.
 
 title: Honywood Edge
 path: honywood-edge
@@ -18,10 +18,90 @@ sections:
         heading: How it links together
         icon: mdi:sitemap-outline
       - type: picture-elements
-        image: /local/lynx/lynx_edge_box_flow.svg
+        image: /local/lynx/flow/base.svg
         grid_options:
           columns: full
         elements:
+          - type: image
+            entity: sensor.diagram_gb3oo_link
+            image: /local/lynx/flow/link_gb3oo_grey.svg
+            state_image:
+              green: /local/lynx/flow/link_gb3oo_green.svg
+              amber: /local/lynx/flow/link_gb3oo_amber.svg
+              red: /local/lynx/flow/link_gb3oo_red.svg
+              grey: /local/lynx/flow/link_gb3oo_grey.svg
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+            style:
+              left: 50%
+              top: 50%
+              width: 100%
+          - type: image
+            entity: sensor.diagram_gb3jt_link
+            image: /local/lynx/flow/link_gb3jt_grey.svg
+            state_image:
+              green: /local/lynx/flow/link_gb3jt_green.svg
+              amber: /local/lynx/flow/link_gb3jt_amber.svg
+              red: /local/lynx/flow/link_gb3jt_red.svg
+              grey: /local/lynx/flow/link_gb3jt_grey.svg
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+            style:
+              left: 50%
+              top: 50%
+              width: 100%
+          - type: image
+            entity: sensor.diagram_batc_link
+            image: /local/lynx/flow/link_batc_grey.svg
+            state_image:
+              green: /local/lynx/flow/link_batc_green.svg
+              amber: /local/lynx/flow/link_batc_amber.svg
+              red: /local/lynx/flow/link_batc_red.svg
+              grey: /local/lynx/flow/link_batc_grey.svg
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+            style:
+              left: 50%
+              top: 50%
+              width: 100%
+          - type: image
+            entity: sensor.diagram_viewing_link
+            image: /local/lynx/flow/link_viewing_grey.svg
+            state_image:
+              green: /local/lynx/flow/link_viewing_green.svg
+              amber: /local/lynx/flow/link_viewing_amber.svg
+              red: /local/lynx/flow/link_viewing_red.svg
+              grey: /local/lynx/flow/link_viewing_grey.svg
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+            style:
+              left: 50%
+              top: 50%
+              width: 100%
+          - type: image
+            entity: sensor.diagram_honywood
+            image: /local/lynx/flow/box_grey.svg
+            state_image:
+              green: /local/lynx/flow/box_green.svg
+              amber: /local/lynx/flow/box_amber.svg
+              red: /local/lynx/flow/box_red.svg
+              grey: /local/lynx/flow/box_grey.svg
+            tap_action:
+              action: none
+            hold_action:
+              action: none
+            style:
+              left: 50%
+              top: 50%
+              width: 100%
           - type: state-label
             entity: sensor.gb3oo_feed
             prefix: "Feed "

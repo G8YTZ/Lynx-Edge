@@ -111,6 +111,12 @@ sensor:
     unique_id: gb3oo_feed_outputs_down
     baseoid: .1.3.6.1.4.1.8072.9999.1.4.30.1.9.2
 
+  - <<: *hw_edge
+    name: Honywood Edge Feeds
+    unique_id: honywood_edge_feeds
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.13.0
+    scan_interval: 60
+
 # Outputs: state (.31.1.7.<feed>.<output>) and rate (.31.1.8...)
 
   - <<: *hw_edge
@@ -302,13 +308,59 @@ template:
           {% set f = states('sensor.honywood_edge_feeds_down') %}
           {% set o = states('sensor.honywood_edge_outputs_down') %}
           {% if f in ['unknown', 'unavailable'] %} No reply
-          {% elif f | int == 0 and o | int == 0 %} All well
+          {%- elif f | int == 0 and o | int == 0 %} All well
           {% else %} {{ f }} feed(s), {{ o }} output(s) down
-          {% endif %}
+          {%- endif %}
         icon: >
           {{ 'mdi:check-circle' if is_state('sensor.honywood_edge_feeds_down', '0')
              and is_state('sensor.honywood_edge_outputs_down', '0') else 'mdi:alert-circle' }}
 
+
+      # The diagram's colours: green all well, amber a problem that leaves
+      # the rest working, red the whole of that part down, grey no reply.
+      - name: "Diagram GB3OO Link"
+        unique_id: diagram_gb3oo_link
+        state: >
+          {% set s = states('sensor.gb3oo_feed_input_state') %}
+          {{ 'green' if s == '1' else 'amber' if s in ['2', '3']
+             else 'grey' if s in ['unknown', 'unavailable'] else 'red' }}
+
+      - name: "Diagram GB3JT Link"
+        unique_id: diagram_gb3jt_link
+        state: >
+          {% set s = states('sensor.gb3jt_feed_input_state') %}
+          {{ 'green' if s == '1' else 'amber' if s in ['2', '3']
+             else 'grey' if s in ['unknown', 'unavailable'] else 'red' }}
+
+      - name: "Diagram BATC Link"
+        unique_id: diagram_batc_link
+        state: >
+          {% set s = [states('sensor.gb3oo_batc_state'), states('sensor.gb3jt_batc_state')] %}
+          {% set live = s | select('eq', '1') | list | count %}
+          {%- if s | reject('in', ['unknown', 'unavailable']) | list | count == 0 %} grey
+          {%- elif live == s | count %} green
+          {%- elif live > 0 %} amber
+          {%- else %} red
+          {%- endif %}
+
+      - name: "Diagram Viewing Link"
+        unique_id: diagram_viewing_link
+        state: >
+          {% set s = states('sensor.public_viewing_state') %}
+          {{ 'green' if s == '1' else 'amber' if s in ['2', '3']
+             else 'grey' if s in ['unknown', 'unavailable'] else 'red' }}
+
+      - name: "Diagram Honywood"
+        unique_id: diagram_honywood
+        state: >
+          {% set fd = states('sensor.honywood_edge_feeds_down') %}
+          {% set od = states('sensor.honywood_edge_outputs_down') | int(0) %}
+          {% set n = states('sensor.honywood_edge_feeds') | int(2) %}
+          {%- if fd in ['unknown', 'unavailable'] %} red
+          {%- elif fd | int >= n %} red
+          {%- elif fd | int > 0 or od > 0 %} amber
+          {% else %} green
+          {%- endif %}
 
 # An alarm for automations.yaml (adjust the notify service):
 #
