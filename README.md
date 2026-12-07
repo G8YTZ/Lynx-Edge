@@ -253,6 +253,8 @@ To use them:
 
 **A whole distribution box** (several repeaters, Public viewing): three more files, from Honywood's working set-up with GB3OO and GB3JT:
 
+![The whole box in Home Assistant: a live diagram of how the repeaters reach BATC and the viewers](docs/home-assistant-box.jpg)
+
 | File | What it is | Where it goes |
 |---|---|---|
 | [`lynx_edge_box_package.yaml`](docs/home-assistant/lynx_edge_box_package.yaml) | A Home Assistant package: the box-wide SNMP sensors (each feed, each output, Public viewing, viewers per repeater) and their states in words | `config/packages/`, with `homeassistant: packages: !include_dir_named packages` in `configuration.yaml` |
