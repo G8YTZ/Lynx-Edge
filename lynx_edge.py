@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.16.1"
+VERSION = "0.16.2"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -346,7 +346,7 @@ def output_cmd(oid: str) -> list:
                                o.get("passphrase", ""), o.get("streamid", "")))
     # timeout (µs): exit when the ingest goes quiet, so a fresh stream is probed cleanly
     src = (f"udp://127.0.0.1:{fan_port(oid)}?fifo_size=1000000"
-           f"&overrun_nonfatal=1&timeout=10000000")
+           f"&overrun_nonfatal=1&timeout=10000000&buffer_size=4194304")
     cmd = base_cmd()
     v = effective_video(o)
     if v in ("h264_qsv", "hevc_qsv"):

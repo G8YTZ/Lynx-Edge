@@ -175,6 +175,20 @@ GUI_PORT=$(python3 -c "import json;print(json.load(open('$DIR/lynx_edge_config.j
 SRT_PORT=$(python3 -c "import json;print(json.load(open('$DIR/lynx_edge_config.json'))['input'].get('port',9000))")
 ok "Config: GUI port $GUI_PORT, SRT tap port $SRT_PORT"
 
+# ------------------------------------------------------------------ UDP buffers
+# Every copy and re-encode reads the stream from a local UDP port, asking for
+# a 4 MB socket buffer; Linux quietly caps that at net.core.rmem_max (about
+# 200 kB as shipped), and while a re-encode keeps the CPU busy the buffer
+# overflows and packets are lost: glitches on the SRT copies (Honywood,
+# 7 Dec 2026: UdpRcvbufErrors climbing once BATC moved onto the box).
+sudo tee /etc/sysctl.d/90-lynx-edge.conf >/dev/null <<'SYSCTL'
+# Lynx-Edge: room for 4 MB UDP socket buffers (TSDuck, ffmpeg, SRT)
+net.core.rmem_max = 16777216
+net.core.rmem_default = 4194304
+net.core.wmem_max = 16777216
+SYSCTL
+sudo sysctl -q -p /etc/sysctl.d/90-lynx-edge.conf && ok "UDP buffers: up to 16 MB"
+
 # ------------------------------------------------------------------ service
 step "Service"
 G=""; for g in render video; do getent group "$g" >/dev/null && G="$G $g"; done
