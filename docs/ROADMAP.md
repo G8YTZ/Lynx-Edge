@@ -34,6 +34,14 @@ On each output: data sent this month against a cap the user sets (GB3OO: 1 TB), 
 
 The hub is Linux only today. Only needed if a Windows box is ever the distribution box.
 
+## 5. One input port for every repeater
+
+Each feed on a distribution box now has its own Lynx-Edge (one per repeater, all configured from one page with a tab each, one Public viewing). That keeps them apart, but each needs its own SRT input port and port forward (9000, 9001...). Past three or four repeaters: one input port, each repeater naming itself by stream ID (`publish:gb3oo`), as viewers already do on 8890.
+
+## 6. BATC without re-encoding
+
+The BATC outputs are the box's real load (an H.264 encode each on the GPU: about four to six repeaters at 1080p on the Honywood NUC). If BATC takes H.265 as transmitted (Enhanced RTMP), they become copies and the limit goes. To ask BATC.
+
 ## Also
 
 - Lynx for Enigma2: the Public viewing streams as channels (`srt://watch.lynx-datv.uk:8890?streamid=read:gb3oo`), if the box's player takes SRT with a stream ID.
