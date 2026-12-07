@@ -140,6 +140,8 @@ in ffplay, mpv or any SRT player that sends a stream ID. VLC often drops the `?s
 
 It runs on Linux. Lynx-Edge builds the hub (`hub/lynx_srt_hub.c`, using the SRT library) the first time it's needed; the installer adds what it needs. If another server, such as MediaMTX, already has the port, the hub's log says so.
 
+**Viewer limits:** The overall limit caps every stream on the hub together. A repeater's own limit (this box's, or `gb3oo:20` in the list) covers all its streams: the whole one and each programme's (`gb3oo-1`, `gb3oo-2`) count together. So 30 overall and 20 on each repeater does what it says.
+
 ## Two feeds on one box
 
 A Lynx-Edge has one input. For a second repeater's feed on the same box (a distribution box taking GB3OO and GB3JT, each with its own BATC stream), install a second Lynx-Edge beside the first:

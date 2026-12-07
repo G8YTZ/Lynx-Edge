@@ -147,8 +147,8 @@
         <div><label>Viewer limit, all streams (0 = none)<input data-k="hub.max_viewers" type="number" min="0"></label></div>
         <div><label>Public name (for the viewer URLs)<input data-k="hub.public_host" placeholder="e.g. watch.example.org"></label></div>
         <div><label>This box's stream name (blank = none)<input data-k="hub.local_stream" placeholder="e.g. gb3jt (empty: none)"></label></div>
-        <div><label>Its viewer limit (0 = none)<input data-k="hub.local_max" type="number" min="0"></label></div>
-        <div class="wide"><label>Streams from other repeaters: name, or name:limit, separated by commas<input id="hubStreams" placeholder="e.g. gb3oo, gb3jv:10 (empty: none)"></label></div>
+        <div><label>Its viewer limit, all its programmes (0 = none)<input data-k="hub.local_max" type="number" min="0"></label></div>
+        <div class="wide"><label>Streams from other repeaters: name, or name:limit (a limit on gb3oo covers gb3oo-1 and gb3oo-2 too), separated by commas<input id="hubStreams" placeholder="e.g. gb3oo, gb3jv:10 (empty: none)"></label></div>
         <div class="wide"><label>Networks allowed to send a stream in (publish), separated by commas<input id="hubAllow" placeholder="e.g. 127.0.0.1/32, 192.168.0.0/16"></label></div>
       </div>
       <p class="hint">Many viewers on one port, every packet untouched: both programmes, the programme guide and the time reach every viewer exactly as transmitted. Viewers open <code>srt://NAME:PORT?streamid=read:STREAM</code>; a player that can't send a stream ID (VLC) gets this box's stream. Another repeater sends its stream in as a caller with stream ID <code>publish:STREAM</code>, from the allowed networks only. Forward only the SRT port on the router. Linux only for now.</p>

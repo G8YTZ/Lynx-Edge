@@ -20,7 +20,8 @@
  *   default gb3jt           the stream for a viewer who sends no stream ID (VLC)
  *   allow 127.0.0.1/32      networks that may publish (repeat the line)
  *   path gb3jt udp 10100 max 20
- *   path gb3oo max 10
+ *   path gb3oo max 10       a repeater's limit covers its programme streams
+ *                           too (gb3oo-1, gb3oo-2): they count together
  *
  * stdin:  reload | kick ID | block ID (an hour) | unblock (all) | quit
  * stderr: log lines, and once a second one line "@stats {json}"
@@ -308,6 +309,50 @@ static int viewers_on(int p)
     return n;
 }
 
+/* A repeater's streams: gb3oo, and one per programme, gb3oo-1, gb3oo-2. Its
+ * limit ("path gb3oo max 20") counts them together (Justin, 7 Dec 2026: 30
+ * in all, 20 on each repeater), so a viewer of one programme counts too. */
+static size_t family_len(const char *name)
+{
+    size_t n = strlen(name), i = n;
+    while (i > 0 && name[i - 1] >= '0' && name[i - 1] <= '9')
+        i--;
+    return (i < n && i > 1 && name[i - 1] == '-') ? i - 1 : n;
+}
+
+static int same_family(int a, int b)
+{
+    size_t la = family_len(paths[a].name), lb = family_len(paths[b].name);
+    return la == lb && !strncmp(paths[a].name, paths[b].name, la);
+}
+
+static int family_root(int p)
+{
+    for (int q = 0; q < MAX_PATHS; q++)
+        if (paths[q].name[0] && same_family(p, q) && strlen(paths[q].name) == family_len(paths[q].name))
+            return q;
+    return -1;
+}
+
+static int viewers_in_family(int p)
+{
+    int n = 0;
+    for (int c = 0; c < MAX_CONNS; c++)
+        if (conns[c].used && conns[c].role == ROLE_READ && conns[c].path >= 0 && same_family(conns[c].path, p))
+            n++;
+    return n;
+}
+
+/* Full for one more viewer: the repeater's limit over all its streams, or
+ * else this stream's own. */
+static int stream_full(int p)
+{
+    int r = family_root(p);
+    if (r >= 0 && paths[r].max)
+        return viewers_in_family(p) >= paths[r].max;
+    return paths[p].max && viewers_on(p) >= paths[p].max;
+}
+
 static int set_name(char *name, const char *src)
 {
     if (strlen(src) >= NAME_LEN)
@@ -461,7 +506,7 @@ static int on_listen(void *opaq, SRTSOCKET ns, int hsv, const struct sockaddr *p
     if (!rc && role == ROLE_READ) {
         if (blocked(ip_of(peer)))
             rc = SRT_REJX_FORBIDDEN + 1000;   /* viewers only: a block never stops a source */
-        else if (paths[p].max && viewers_on(p) >= paths[p].max)
+        else if (stream_full(p))
             rc = SRT_REJX_OVERLOAD;
         else if (cfg_max_viewers && viewers_on(-1) >= cfg_max_viewers)
             rc = SRT_REJX_OVERLOAD;
