@@ -154,7 +154,7 @@ It lives in `~/lynx-edge-gb3oo`, runs as the `lynx-edge-gb3oo` service, and has 
 
 ## Updating
 
-When a newer version is on GitHub, the dashboard shows an **Update** button. Click it: Lynx-Edge downloads the new version, checks it, keeps a backup of the current files in `backup\`, swaps them in and restarts. Your settings are never touched. **Check for updates** at the bottom of the page asks GitHub straight away.
+When a newer version is on GitHub, the dashboard shows an **Update** button. On a box with several Lynx-Edges (a tab per repeater), one click updates them all. Click it: Lynx-Edge downloads the new version, checks it, keeps a backup of the current files in `backup\`, swaps them in and restarts. Your settings are never touched. **Check for updates** at the bottom of the page asks GitHub straight away.
 
 Running the installer again (`install.ps1` on Windows, `install.sh` on Linux) does the same, plus any Python, ffmpeg, TSDuck or firewall changes a new version needs.
 

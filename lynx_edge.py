@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.14.6"
+VERSION = "0.15.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1678,14 +1678,39 @@ def api_update_check(force: bool = False):
     return check_update(force)
 
 
+def update_others() -> list:
+    """Update every other Lynx-Edge on this box too (Justin, 7 Dec 2026: "update
+    should update all instances"), each through its own /api/update, so each
+    checks and swaps its own files and restarts itself. ?only=1 stops them
+    passing it on again. Returns what each said."""
+    said = []
+    for i in instances():
+        if i["self"]:
+            continue
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{i['port']}/api/update?only=1", data=b"{}",
+                                         method="POST", headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=120) as r:
+                j = json.loads(r.read() or b"{}")
+            said.append(f"{i['label']}: {j.get('to', 'updated')}")
+        except urllib.error.HTTPError as e:
+            said.append(f"{i['label']}: {e.read().decode('utf-8', 'replace')[:120]}")
+        except OSError as e:
+            said.append(f"{i['label']}: not answering ({e})")
+    return said
+
+
 @app.post("/api/update")
-def api_update_apply():
+def api_update_apply(only: bool = False):
     try:
         new_version = apply_update()
     except Exception as e:
         raise HTTPException(502, f"update failed, nothing changed: {e}")
+    others = [] if only else update_others()
+    for line in others:
+        ingest.add_log(f"update: {line}")
     restart_self()
-    return {"ok": True, "from": VERSION, "to": new_version}
+    return {"ok": True, "from": VERSION, "to": new_version, "others": others}
 
 
 @app.get("/api/log/{key}")
