@@ -22,10 +22,14 @@ IMPORTS
         FROM NET-SNMP-MIB;
 
 lynx MODULE-IDENTITY
-    LAST-UPDATED "202611302330Z"
+    LAST-UPDATED "202612070200Z"
     ORGANIZATION "Lynx DATV"
     CONTACT-INFO "Justin Cockett, G8YTZ"
     DESCRIPTION  "Status of the Lynx DATV transmitter, media player, edge box and receiver."
+    REVISION     "202612070200Z"
+    DESCRIPTION  "Lynx-Edge, the whole box (13 to 15, 30, 31, 40 to 46, 50):
+                  every feed on it, every output of each, and Public viewing
+                  with a row per stream."
     REVISION     "202611302330Z"
     DESCRIPTION  "Lynx-Edge, the stream fan-out box (lynxEdge): input, totals
                   and a table of outputs."
@@ -634,6 +638,425 @@ lynxEdgeOutEnabled OBJECT-TYPE
     DESCRIPTION "Whether the output is switched on in Config."
     ::= { lynxEdgeOutputEntry 9 }
 
+-- The whole box. A distribution box runs one Lynx-Edge per repeater's feed
+-- (a tab each on one web page); the agent answers for all of them.
+
+lynxEdgeFeeds OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Lynx-Edges (feeds) on this box."
+    ::= { lynxEdge 13 }
+
+lynxEdgeFeedsDown OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Feeds whose input is not live, or whose Lynx-Edge is not answering: one to alarm on."
+    ::= { lynxEdge 14 }
+
+lynxEdgeBoxOutputsDown OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Enabled outputs not live, across every feed on the box (0 is healthy)."
+    ::= { lynxEdge 15 }
+
+lynxEdgeFeedTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF LynxEdgeFeedEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION
+        "One row per Lynx-Edge on the box, in the order of the tabs."
+    ::= { lynxEdge 30 }
+
+lynxEdgeFeedEntry OBJECT-TYPE
+    SYNTAX      LynxEdgeFeedEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "A feed: one repeater's stream into the box."
+    INDEX       { lynxEdgeFeedIndex }
+    ::= { lynxEdgeFeedTable 1 }
+
+LynxEdgeFeedEntry ::= SEQUENCE {
+    lynxEdgeFeedIndex        Integer32,
+    lynxEdgeFeedName         DisplayString,
+    lynxEdgeFeedInputState   LynxEdgeState,
+    lynxEdgeFeedInputRate    Gauge32,
+    lynxEdgeFeedRestarts     Counter32,
+    lynxEdgeFeedUptime       Gauge32,
+    lynxEdgeFeedOutputs      Gauge32,
+    lynxEdgeFeedOutputsLive  Gauge32,
+    lynxEdgeFeedOutputsDown  Gauge32,
+    lynxEdgeFeedOutputRate   Gauge32,
+    lynxEdgeFeedVersion      DisplayString,
+    lynxEdgeFeedWebPort      Integer32
+}
+
+lynxEdgeFeedIndex OBJECT-TYPE
+    SYNTAX      Integer32 (1..255)
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The feed's tab position, from 1."
+    ::= { lynxEdgeFeedEntry 1 }
+
+lynxEdgeFeedName OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The repeater, as on its tab (GB3JT)."
+    ::= { lynxEdgeFeedEntry 2 }
+
+lynxEdgeFeedInputState OBJECT-TYPE
+    SYNTAX      LynxEdgeState
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The feed's input. retrying when its Lynx-Edge is not answering."
+    ::= { lynxEdgeFeedEntry 3 }
+
+lynxEdgeFeedInputRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The input's bit rate."
+    ::= { lynxEdgeFeedEntry 4 }
+
+lynxEdgeFeedRestarts OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Times the input has stopped by itself and restarted."
+    ::= { lynxEdgeFeedEntry 5 }
+
+lynxEdgeFeedUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Seconds since the input last started."
+    ::= { lynxEdgeFeedEntry 6 }
+
+lynxEdgeFeedOutputs OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Outputs configured on this feed."
+    ::= { lynxEdgeFeedEntry 7 }
+
+lynxEdgeFeedOutputsLive OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Of those, live."
+    ::= { lynxEdgeFeedEntry 8 }
+
+lynxEdgeFeedOutputsDown OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Enabled outputs of this feed not live."
+    ::= { lynxEdgeFeedEntry 9 }
+
+lynxEdgeFeedOutputRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Everything this feed sends, Public viewing included where it runs the hub."
+    ::= { lynxEdgeFeedEntry 10 }
+
+lynxEdgeFeedVersion OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The feed's Lynx-Edge version, or not answering."
+    ::= { lynxEdgeFeedEntry 11 }
+
+lynxEdgeFeedWebPort OBJECT-TYPE
+    SYNTAX      Integer32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The feed's own web port on the box."
+    ::= { lynxEdgeFeedEntry 12 }
+
+lynxEdgeBoxOutputTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF LynxEdgeBoxOutputEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION
+        "Every output of every feed on the box."
+    ::= { lynxEdge 31 }
+
+lynxEdgeBoxOutputEntry OBJECT-TYPE
+    SYNTAX      LynxEdgeBoxOutputEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "An output of one feed."
+    INDEX       { lynxEdgeBoxOutFeed, lynxEdgeBoxOutIndex }
+    ::= { lynxEdgeBoxOutputTable 1 }
+
+LynxEdgeBoxOutputEntry ::= SEQUENCE {
+    lynxEdgeBoxOutFeed      Integer32,
+    lynxEdgeBoxOutIndex     Integer32,
+    lynxEdgeBoxOutFeedName  DisplayString,
+    lynxEdgeBoxOutName      DisplayString,
+    lynxEdgeBoxOutId        DisplayString,
+    lynxEdgeBoxOutType      DisplayString,
+    lynxEdgeBoxOutState     LynxEdgeState,
+    lynxEdgeBoxOutRate      Gauge32,
+    lynxEdgeBoxOutRestarts  Counter32,
+    lynxEdgeBoxOutUptime    Gauge32,
+    lynxEdgeBoxOutEnabled   TruthValue
+}
+
+lynxEdgeBoxOutFeed OBJECT-TYPE
+    SYNTAX      Integer32 (1..255)
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The feed (lynxEdgeFeedIndex)."
+    ::= { lynxEdgeBoxOutputEntry 1 }
+
+lynxEdgeBoxOutIndex OBJECT-TYPE
+    SYNTAX      Integer32 (1..255)
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The output's position in that feed's Config, from 1."
+    ::= { lynxEdgeBoxOutputEntry 2 }
+
+lynxEdgeBoxOutFeedName OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The feed's repeater (GB3OO)."
+    ::= { lynxEdgeBoxOutputEntry 3 }
+
+lynxEdgeBoxOutName OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The output's name (BATC GB3OO)."
+    ::= { lynxEdgeBoxOutputEntry 4 }
+
+lynxEdgeBoxOutId OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The output's id."
+    ::= { lynxEdgeBoxOutputEntry 5 }
+
+lynxEdgeBoxOutType OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "rtmp or srt."
+    ::= { lynxEdgeBoxOutputEntry 6 }
+
+lynxEdgeBoxOutState OBJECT-TYPE
+    SYNTAX      LynxEdgeState
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The output's state."
+    ::= { lynxEdgeBoxOutputEntry 7 }
+
+lynxEdgeBoxOutRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The output's bit rate while live, else 0."
+    ::= { lynxEdgeBoxOutputEntry 8 }
+
+lynxEdgeBoxOutRestarts OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Times the output has stopped by itself and restarted."
+    ::= { lynxEdgeBoxOutputEntry 9 }
+
+lynxEdgeBoxOutUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Seconds since the output last started."
+    ::= { lynxEdgeBoxOutputEntry 10 }
+
+lynxEdgeBoxOutEnabled OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Whether the output is switched on."
+    ::= { lynxEdgeBoxOutputEntry 11 }
+
+-- Public viewing (the SRT hub), wherever on the box it runs.
+
+lynxEdgeHubState OBJECT-TYPE
+    SYNTAX      LynxEdgeState
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The hub: live when running, stopped when no feed on the box runs it."
+    ::= { lynxEdge 40 }
+
+lynxEdgeHubViewers OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Viewers connected, all streams."
+    ::= { lynxEdge 41 }
+
+lynxEdgeHubViewerLimit OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The limit across all streams (0: none)."
+    ::= { lynxEdge 42 }
+
+lynxEdgeHubStreams OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Streams the hub carries."
+    ::= { lynxEdge 43 }
+
+lynxEdgeHubStreamsLive OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Of those, with a source sending now."
+    ::= { lynxEdge 44 }
+
+lynxEdgeHubOutputRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Everything the hub sends to viewers."
+    ::= { lynxEdge 45 }
+
+lynxEdgeHubBlocked OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Addresses blocked from the web page."
+    ::= { lynxEdge 46 }
+
+lynxEdgeStreamTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF LynxEdgeStreamEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION
+        "One row per Public viewing stream (gb3jt, gb3oo-1...)."
+    ::= { lynxEdge 50 }
+
+lynxEdgeStreamEntry OBJECT-TYPE
+    SYNTAX      LynxEdgeStreamEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "A stream viewers can watch."
+    INDEX       { lynxEdgeStreamIndex }
+    ::= { lynxEdgeStreamTable 1 }
+
+LynxEdgeStreamEntry ::= SEQUENCE {
+    lynxEdgeStreamIndex    Integer32,
+    lynxEdgeStreamName     DisplayString,
+    lynxEdgeStreamOnAir    TruthValue,
+    lynxEdgeStreamViewers  Gauge32,
+    lynxEdgeStreamLimit    Gauge32,
+    lynxEdgeStreamInRate   Gauge32,
+    lynxEdgeStreamSource   DisplayString
+}
+
+lynxEdgeStreamIndex OBJECT-TYPE
+    SYNTAX      Integer32 (1..255)
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The stream's position in the hub's list, from 1."
+    ::= { lynxEdgeStreamEntry 1 }
+
+lynxEdgeStreamName OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The stream's name (read:NAME)."
+    ::= { lynxEdgeStreamEntry 2 }
+
+lynxEdgeStreamOnAir OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Whether its source is sending now."
+    ::= { lynxEdgeStreamEntry 3 }
+
+lynxEdgeStreamViewers OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Viewers of this stream."
+    ::= { lynxEdgeStreamEntry 4 }
+
+lynxEdgeStreamLimit OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Its own viewer limit (0: none)."
+    ::= { lynxEdgeStreamEntry 5 }
+
+lynxEdgeStreamInRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kbit/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Its source's bit rate."
+    ::= { lynxEdgeStreamEntry 6 }
+
+lynxEdgeStreamSource OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Where it comes from."
+    ::= { lynxEdgeStreamEntry 7 }
+
 lynxTxGroup OBJECT-GROUP
     OBJECTS { lynxTxState, lynxSdrReachable, lynxRefState, lynxMixerRunning,
               lynxHdmiSignal, lynxTxFrequency, lynxTxPower, lynxMode,
@@ -664,7 +1087,22 @@ lynxEdgeGroup OBJECT-GROUP
               lynxEdgeUptime, lynxEdgeDiskFreeMB, lynxEdgeOutputsDown,
               lynxEdgeOutIndex, lynxEdgeOutName, lynxEdgeOutId, lynxEdgeOutType,
               lynxEdgeOutState, lynxEdgeOutRate, lynxEdgeOutRestarts,
-              lynxEdgeOutUptime, lynxEdgeOutEnabled }
+              lynxEdgeOutUptime, lynxEdgeOutEnabled,
+              lynxEdgeFeeds, lynxEdgeFeedsDown, lynxEdgeBoxOutputsDown,
+              lynxEdgeFeedIndex, lynxEdgeFeedName, lynxEdgeFeedInputState,
+              lynxEdgeFeedInputRate, lynxEdgeFeedRestarts, lynxEdgeFeedUptime,
+              lynxEdgeFeedOutputs, lynxEdgeFeedOutputsLive, lynxEdgeFeedOutputsDown,
+              lynxEdgeFeedOutputRate, lynxEdgeFeedVersion, lynxEdgeFeedWebPort,
+              lynxEdgeBoxOutFeed, lynxEdgeBoxOutIndex, lynxEdgeBoxOutFeedName,
+              lynxEdgeBoxOutName, lynxEdgeBoxOutId, lynxEdgeBoxOutType,
+              lynxEdgeBoxOutState, lynxEdgeBoxOutRate, lynxEdgeBoxOutRestarts,
+              lynxEdgeBoxOutUptime, lynxEdgeBoxOutEnabled,
+              lynxEdgeHubState, lynxEdgeHubViewers, lynxEdgeHubViewerLimit,
+              lynxEdgeHubStreams, lynxEdgeHubStreamsLive, lynxEdgeHubOutputRate,
+              lynxEdgeHubBlocked,
+              lynxEdgeStreamIndex, lynxEdgeStreamName, lynxEdgeStreamOnAir,
+              lynxEdgeStreamViewers, lynxEdgeStreamLimit, lynxEdgeStreamInRate,
+              lynxEdgeStreamSource }
     STATUS      current
     DESCRIPTION "Lynx-Edge status."
     ::= { lynxConformance 5 }

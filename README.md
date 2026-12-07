@@ -194,6 +194,22 @@ The objects are `lynxEdge` in [`mibs/LYNX-MIB.txt`](mibs/LYNX-MIB.txt), the Lynx
 | `.12.0` | **Enabled outputs that aren't live: the one to alarm on (0 is healthy)** |
 | `.20.1.<col>.<n>` | Output *n* (its position in Config): 2 name, 3 id, 4 type, 5 state, 6 kbit/s, 7 restarts, 8 uptime, 9 enabled |
 
+**The whole box** (a box with a Lynx-Edge per repeater answers for all of them, from the one agent; the objects above are the first one's own):
+
+| OID | Object |
+|---|---|
+| `.13.0` | Feeds (Lynx-Edges) on the box |
+| `.14.0` | **Feeds whose input isn't live, or not answering: alarm on this** |
+| `.15.0` | **Enabled outputs not live, every feed together: and this** |
+| `.30.1.<col>.<f>` | Feed *f* (tab order): 2 repeater, 3 input state, 4 input kbit/s, 5 restarts, 6 uptime, 7 outputs, 8 live, 9 down, 10 out kbit/s, 11 version, 12 web port |
+| `.31.1.<col>.<f>.<n>` | Output *n* of feed *f*: 3 repeater, 4 name, 5 id, 6 type, 7 state, 8 kbit/s, 9 restarts, 10 uptime, 11 enabled |
+| `.40.0` | Public viewing: 1 live, 4 stopped (or no hub on the box) |
+| `.41.0` / `.42.0` | Viewers now / the limit across all streams |
+| `.43.0` / `.44.0` | Streams / streams with a source sending |
+| `.45.0` | Sent to viewers, kbit/s |
+| `.46.0` | Addresses blocked |
+| `.50.1.<col>.<n>` | Stream *n*: 2 name, 3 on air (1 yes, 2 no), 4 viewers, 5 its limit, 6 source kbit/s, 7 source |
+
 Try it from any machine with Net-SNMP:
 
 ```bash

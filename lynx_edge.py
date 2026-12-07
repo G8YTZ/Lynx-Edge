@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.15.0"
+VERSION = "0.16.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1418,6 +1418,101 @@ def snmp_values() -> dict:
                9: ("integer", 1 if o["enabled"] else 2)}
         for col, val in row.items():
             v[b + (20, 1, col, n)] = val
+    try:
+        v.update(snmp_box_values(b))
+    except Exception as e:                 # never let the box view stop the agent answering
+        ingest.add_log(f"SNMP box view: {e}")
+    return v
+
+
+_sib_cache: dict = {}
+
+
+def box_feeds() -> list:
+    """Every Lynx-Edge on this box with its status, in tab order: this one's
+    from here, the others' from their own /api/status (kept 3 s, so a walk
+    asks each once). One SNMP agent then shows the whole box (Justin, 7 Dec
+    2026: "One SNMP MIB showing everything going on")."""
+    out = []
+    for i in instances():
+        if i["self"]:
+            out.append((i, api_status()))
+            continue
+        hit = _sib_cache.get(i["port"])
+        if hit and time.time() - hit[0] < 3:
+            out.append((i, hit[1]))
+            continue
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{i['port']}/api/status", timeout=1.5) as r:
+                st = json.loads(r.read())
+        except (OSError, ValueError):
+            st = None                      # not answering: its rows say so
+        _sib_cache[i["port"]] = (time.time(), st)
+        out.append((i, st))
+    return out
+
+
+def snmp_box_values(b: tuple) -> dict:
+    """The box-wide objects: a row per feed, every output of every feed, and
+    Public viewing with a row per stream, wherever on the box the hub runs."""
+    v = {}
+    feeds = box_feeds() or [({"label": cfg.get("edge_label", "Lynx-Edge"), "port": cfg.get("http_port", 8081)},
+                             api_status())]
+    feeds_down = outs_down = 0
+    hub_view = None
+    for f, (inst, st) in enumerate(feeds, 1):
+        label = inst["label"]
+        if not st:
+            feeds_down += 1
+            row = {1: ("integer", f), 2: ("string", label), 3: ("integer", 3), 4: ("gauge", 0),
+                   5: ("counter", 0), 6: ("gauge", 0), 7: ("gauge", 0), 8: ("gauge", 0), 9: ("gauge", 0),
+                   10: ("gauge", 0), 11: ("string", "not answering"), 12: ("integer", inst["port"])}
+            for col, val in row.items():
+                v[b + (30, 1, col, f)] = val
+            continue
+        inp, outs = st["input"], st["outputs"]
+        down = sum(1 for o in outs if o["enabled"] and o["state"] != "live")
+        outs_down += down
+        if inp["state"] != "live":
+            feeds_down += 1
+        row = {1: ("integer", f), 2: ("string", label), 3: ("integer", STATE_NUM.get(inp["state"], 3)),
+               4: ("gauge", round(st["data"]["in_mbps"] * 1000)), 5: ("counter", inp["restarts"]),
+               6: ("gauge", inp["uptime"] or 0), 7: ("gauge", len(outs)),
+               8: ("gauge", sum(1 for o in outs if o["state"] == "live")), 9: ("gauge", down),
+               10: ("gauge", round(st["data"]["out_mbps"] * 1000)), 11: ("string", st.get("version", "")),
+               12: ("integer", inst["port"])}
+        for col, val in row.items():
+            v[b + (30, 1, col, f)] = val
+        for n, o in enumerate(outs, 1):
+            orow = {1: ("integer", f), 2: ("integer", n), 3: ("string", label), 4: ("string", o["name"]),
+                    5: ("string", o["key"]), 6: ("string", o["type"]),
+                    7: ("integer", STATE_NUM.get(o["state"], 3)),
+                    8: ("gauge", round(kbps_of(o["bitrate"])) if o["state"] == "live" else 0),
+                    9: ("counter", o["restarts"]), 10: ("gauge", o["uptime"] or 0),
+                    11: ("integer", 1 if o["enabled"] else 2)}
+            for col, val in orow.items():
+                v[b + (31, 1, col, f, n)] = val
+        pv = st.get("hub") or {}
+        if pv.get("enabled") and hub_view is None:
+            hub_view = pv
+    v[b + (13, 0)] = ("gauge", len(feeds))
+    v[b + (14, 0)] = ("gauge", feeds_down)
+    v[b + (15, 0)] = ("gauge", outs_down)
+    pv = hub_view or {}
+    streams = pv.get("streams", [])
+    v[b + (40, 0)] = ("integer", STATE_NUM.get(pv.get("state", "stopped"), 4) if pv else 4)
+    v[b + (41, 0)] = ("gauge", pv.get("viewers", 0))
+    v[b + (42, 0)] = ("gauge", pv.get("max_viewers", 0))
+    v[b + (43, 0)] = ("gauge", len(streams))
+    v[b + (44, 0)] = ("gauge", sum(1 for x in streams if x["on_air"]))
+    v[b + (45, 0)] = ("gauge", round(pv.get("out_mbps", 0) * 1000))
+    v[b + (46, 0)] = ("gauge", pv.get("blocked", 0))
+    for n, x in enumerate(streams, 1):
+        srow = {1: ("integer", n), 2: ("string", x["name"]), 3: ("integer", 1 if x["on_air"] else 2),
+                4: ("gauge", len(x["viewers"])), 5: ("gauge", x.get("max", 0)),
+                6: ("gauge", round(x.get("in_kbps", 0))), 7: ("string", x.get("source", ""))}
+        for col, val in srow.items():
+            v[b + (50, 1, col, n)] = val
     return v
 
 
