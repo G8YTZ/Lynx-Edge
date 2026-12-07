@@ -148,7 +148,7 @@ A Lynx-Edge has one input. For a second repeater's feed on the same box (a distr
 curl -fsSL https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/install.sh | LYNX_EDGE_INSTANCE=gb3oo LYNX_EDGE_GUI_PORT=8082 LYNX_EDGE_SRT_PORT=9000 bash
 ```
 
-It lives in `~/lynx-edge-gb3oo`, runs as the `lynx-edge-gb3oo` service, and has its own web page (8082), SRT input (9000) and internal ports, so the two never meet. SNMP and Public viewing stay with the first one: to show the second feed to viewers, give the second Lynx-Edge an SRT output as **Caller** to `127.0.0.1`, port 8890, stream ID `publish:gb3oo`, and add `gb3oo` to the first one's **Streams from other repeaters**.
+It lives in `~/lynx-edge-gb3oo`, runs as the `lynx-edge-gb3oo` service, and has its own web page (8082), SRT input (9000) and internal ports, so the two never meet. **Both are configured from the first one's page (8081):** a tab per repeater at the top (GB3JT, GB3OO), so only the one web port need be open; the second's own port (8082) still works on the box itself. SNMP and Public viewing stay with the first one: to show the second feed to viewers, give the second Lynx-Edge an SRT output as **Caller** to `127.0.0.1`, port 8890, stream ID `publish:gb3oo`, and add `gb3oo` to the first one's **Streams from other repeaters**.
 
 ## Updating
 

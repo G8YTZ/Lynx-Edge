@@ -14,6 +14,9 @@
   header { background: var(--red); display: flex; align-items: center; gap: 24px; padding: 0 24px; height: 56px; }
   header h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: .5px; }
   header h1 span { font-weight: 400; opacity: .85; }
+  #repTabs { display: flex; gap: 6px; }
+  #repTabs a { color: #fff; text-decoration: none; font-weight: 700; padding: 6px 14px; border-radius: 8px; background: rgba(0,0,0,.22); }
+  #repTabs a.on { background: #fff; color: var(--red); }
   nav { display: flex; gap: 4px; margin-left: auto; }
   .upd { margin-left: auto; background: #fff; color: var(--red); border: 0; border-radius: 20px;
          padding: 7px 16px; font-weight: 800; cursor: pointer; font-size: 14px; }
@@ -83,6 +86,7 @@
 <body>
 <header>
   <h1>Lynx-Edge <span id="edgeLabel"></span></h1>
+  <div id="repTabs"></div>
   <button id="updBtn" class="upd" style="display:none" onclick="doUpdate()"></button>
   <nav>
     <button data-tab="dash" class="on">Dashboard</button>
@@ -203,7 +207,9 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
 });
 
 async function api(path, opts = {}) {
-  const r = await fetch(path, {headers: {"Content-Type": "application/json"}, ...opts});
+  // Relative, so the same page works passed through another Lynx-Edge on
+  // the box at /r/<folder>/ (one port, a tab per repeater).
+  const r = await fetch(path.replace(/^\//, ""), {headers: {"Content-Type": "application/json"}, ...opts});
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.detail || r.statusText);
   return j;
@@ -390,6 +396,19 @@ async function refresh() {
     $("#foot").textContent = "Lost contact with Lynx-Edge: " + e.message;
   }
 }
+
+async function loadRepTabs() {
+  // Every Lynx-Edge on this box, asked of the one the browser is talking to.
+  try {
+    const j = await (await fetch("/api/instances")).json();
+    const list = j.instances || [];
+    if (list.length < 2) return;
+    const here = location.pathname.replace(/index\.html$/, "");
+    $("#repTabs").innerHTML = list.map(i =>
+      `<a href="${i.path}" class="${here === i.path ? "on" : ""}">${esc(i.label)}</a>`).join("");
+  } catch (e) {}
+}
+loadRepTabs();
 
 async function act(path) {
   try { await api(path, {method: "POST"}); } catch (e) { alertMsg(e.message); }

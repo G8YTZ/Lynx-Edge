@@ -28,6 +28,7 @@ import threading
 import time
 import io
 import ipaddress
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -36,10 +37,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import uvicorn
-from fastapi import Body, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.13.3"
+VERSION = "0.14.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1487,6 +1488,72 @@ def stream_media() -> dict:
         if "audio" in m and fin.get("audio", {}).get("codec") == m["audio"]["codec"]:
             m["audio"] = dict(fin["audio"])
     return m
+
+
+# ------------------------------------------------------- one page, every feed
+# A box with two feeds runs two Lynx-Edges (one per repeater, each on its own
+# web port). Justin, 7 Dec 2026: "I'd rather all the config was done on one
+# port", with a page per repeater. So each Lynx-Edge finds the others on the
+# box (folders lynx-edge* beside its own) and passes their pages through at
+# /r/<folder>/: one port to open on the firewall, a tab per repeater, and the
+# feeds still run apart (one stopping never stops the other).
+
+def instances() -> list:
+    out = []
+    for d in sorted(BASE.parent.glob("lynx-edge*")):
+        f = d / "lynx_edge_config.json"
+        if not d.is_dir() or not f.is_file():
+            continue
+        try:
+            c = json.loads(f.read_text())
+            port = int(c.get("http_port", 8081))
+        except (OSError, ValueError, TypeError):
+            continue
+        name = str((c.get("input") or {}).get("name") or d.name)
+        label = re.sub(r"^lynx[- ]edge[- ]*", "", name, flags=re.I) or name
+        me = d.resolve() == BASE
+        out.append({"dir": d.name, "label": label, "port": port, "self": me,
+                    "path": "/" if me else f"/r/{d.name}/"})
+    return out
+
+
+@app.get("/api/instances")
+def api_instances():
+    return {"instances": instances()}
+
+
+@app.get("/r/{folder}")
+def proxy_root(folder: str):
+    return RedirectResponse(f"/r/{folder}/")
+
+
+@app.api_route("/r/{folder}/{path:path}", methods=["GET", "POST"])
+async def proxy(folder: str, path: str, request: Request):
+    inst = next((i for i in instances() if i["dir"] == folder and not i["self"]), None)
+    if inst is None:
+        raise HTTPException(404, f"No Lynx-Edge called {folder} on this box")
+    if path in ("", "index.html"):
+        # This Lynx-Edge's own page, whose calls are relative and so come back
+        # through here: an older one's page would call /api/... on this one.
+        return FileResponse(BASE / "index.html", headers={"Cache-Control": "no-store"})
+    body = await request.body()
+    url = f"http://127.0.0.1:{inst['port']}/{path}" + (f"?{request.url.query}" if request.url.query else "")
+
+    def fetch():
+        req = urllib.request.Request(url, data=body if request.method == "POST" else None,
+                                     method=request.method,
+                                     headers={"Content-Type": request.headers.get("content-type", "application/json")})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return r.status, r.read(), r.headers.get("Content-Type", "application/octet-stream")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers.get("Content-Type", "application/json")
+        except OSError as e:
+            return 502, json.dumps({"detail": f"{inst['label']} is not answering ({e})"}).encode(), "application/json"
+    import asyncio
+    status, content, ctype = await asyncio.get_running_loop().run_in_executor(None, fetch)
+    return Response(content=content, status_code=status, media_type=ctype,
+                    headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/status")
