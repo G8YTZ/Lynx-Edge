@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.14.0"
+VERSION = "0.14.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1510,7 +1510,11 @@ def instances() -> list:
         except (OSError, ValueError, TypeError):
             continue
         name = str((c.get("input") or {}).get("name") or d.name)
-        label = re.sub(r"^lynx[- ]edge[- ]*", "", name, flags=re.I) or name
+        # The tab is the repeater: the callsign in the input's name if there
+        # is one ("Lynx-Edge-GB3OO", "Lynx-Tx GB3OO"), else the name less
+        # "Lynx-Edge".
+        call = re.search(r"(?<![A-Z0-9])((?:[A-Z]{1,2}|\d[A-Z])\d{1,2}[A-Z]{1,4})(?![A-Z0-9])", name.upper())
+        label = call.group(1) if call else (re.sub(r"^lynx[- ]edge[- ]*", "", name, flags=re.I) or name)
         me = d.resolve() == BASE
         out.append({"dir": d.name, "label": label, "port": port, "self": me,
                     "path": "/" if me else f"/r/{d.name}/"})
