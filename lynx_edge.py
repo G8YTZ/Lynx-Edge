@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.14.5"
+VERSION = "0.14.6"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1580,6 +1580,7 @@ def api_status():
                                if effective_video(o) == "copy" else
                                f"SRT {o.get('mode', 'caller')}, {o.get('video')} {o.get('video_bitrate_k', '')}k")),
                       mode=o.get("mode", "caller"),
+                      streamid=o.get("streamid", "") if o["type"] == "srt" else "",
                       target=redact(o["url"]) if o["type"] == "rtmp"
                       else (f"listening on :{o['port']}" if o.get("mode") == "listener"
                             else f"{o['host']}:{o['port']}"))

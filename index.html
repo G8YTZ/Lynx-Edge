@@ -283,6 +283,14 @@ function drawDiagram(st) {
              fmtMedia(o.media.out, true) || o.detail, c);
     s += wire(840, y, 900, y, c, o.bitrate ? fmtRate(o.bitrate) : "", o.state !== "live");
     const st2 = (o.mode === "listener" && o.state === "waiting") ? "WAITING FOR VIEWER" : o.state.toUpperCase();
+    // An SRT output to this box's own hub (127.0.0.1, publish:NAME) is a
+    // feed into Public viewing, whichever Lynx-Edge on the box runs it.
+    const pub = o.type === "srt" && o.mode !== "listener" && /^127\.0\.0\.1:/.test(o.target || "")
+                && /^publish:/.test(o.streamid || "");
+    if (pub) {
+      s += box(900, y - 36, 210, 72, "Public viewing", `stream ${o.streamid.slice(8)}`, st2, c);
+      return;
+    }
     s += box(900, y - 36, 210, 72, o.type === "rtmp" ? "RTMP" : (o.mode === "listener" ? "SRT listener" : "SRT"),
              o.target, st2, c);
   });
