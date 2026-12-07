@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 450" width="1200" height="450" font-family="Helvetica, Arial, sans-serif">
+  <!-- Lynx-Edge Honywood: how the repeaters reach BATC and the viewers.
+       Live figures are laid over it by the picture-elements card. -->
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#d0021b"/>
+    </marker>
+  </defs>
+
+  <!-- links -->
+  <g stroke="#d0021b" stroke-width="4" fill="none" marker-end="url(#arrow)">
+    <path d="M320,100 C400,100 400,190 476,190"/>
+    <path d="M320,350 C400,350 400,260 476,260"/>
+    <path d="M740,190 C820,190 820,100 896,100"/>
+    <path d="M740,260 C820,260 820,350 896,350"/>
+  </g>
+  <g font-size="15" fill="#9a9aa6" text-anchor="middle">
+    <text x="400" y="66">SRT, internet</text>
+    <text x="400" y="372">SRT</text>
+    <text x="820" y="80">RTMP</text>
+    <text x="820" y="372">SRT :8890</text>
+  </g>
+
+  <!-- boxes -->
+  <g fill="#1c1c1f" stroke="#3a3a40" stroke-width="2">
+    <rect x="40" y="40" width="280" height="120" rx="16"/>
+    <rect x="40" y="290" width="280" height="120" rx="16"/>
+    <rect x="480" y="145" width="260" height="160" rx="16" stroke="#d0021b" stroke-width="3"/>
+    <rect x="900" y="40" width="260" height="120" rx="16"/>
+    <rect x="900" y="290" width="260" height="120" rx="16"/>
+  </g>
+  <g fill="#ffffff" font-size="26" font-weight="700" text-anchor="middle">
+    <text x="180" y="82">GB3OO</text>
+    <text x="180" y="332">GB3JT</text>
+    <text x="610" y="190">Honywood</text>
+    <text x="1030" y="82">BATC</text>
+    <text x="1030" y="332">Public viewing</text>
+  </g>
+  <g fill="#9a9aa6" font-size="16" text-anchor="middle">
+    <text x="180" y="106">Folkestone · Lynx-Tx, N95</text>
+    <text x="180" y="356">Detling Hill · Lynx-Tx</text>
+    <text x="610" y="214">Lynx-Edge distribution box</text>
+    <text x="1030" y="106">batc.org.uk/live</text>
+    <text x="1030" y="356">watch.lynx-datv.uk</text>
+  </g>
+</svg>

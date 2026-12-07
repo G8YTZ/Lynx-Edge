@@ -1,0 +1,325 @@
+# Lynx-Edge Honywood (192.168.70.70): the whole box over SNMP
+# ===========================================================
+# One agent answers for both feeds (GB3JT, GB3OO) and Public viewing
+# (Lynx-Edge 0.16.0, lynxEdge in mibs/LYNX-MIB.txt).
+#
+# A Home Assistant package: save as config/packages/lynx_edge_box_package.yaml.
+# From GB3OO and GB3JT at Honywood: CHANGE-ME for your box, callsigns
+# and output numbers.
+# configuration.yaml needs, once (it is there, commented out):
+#     homeassistant:
+#       packages: !include_dir_named packages
+#
+# Numbering the agent uses (it follows the box, so check after changes):
+#   Feeds, in tab order:          1 GB3JT   2 GB3OO
+#   Outputs, in each tab's Config: GB3JT 1 BATC, 2 HD, 3 UHD
+#                                  GB3OO 1 BATC, 2 HD
+#   Public viewing streams:        1 gb3jt  2 gb3jt-1  3 gb3jt-2
+#                                  4 gb3oo  5 gb3oo-1  6 gb3oo-2
+# Adding or reordering outputs or streams moves these numbers on.
+#
+# After editing: Developer tools, YAML, Check configuration, then restart
+# (SNMP sensors load only at start).
+
+
+sensor:
+
+  - &hw_edge
+    platform: snmp
+    host: 192.168.70.70        # CHANGE-ME: the distribution box
+    community: public
+    version: "2c"
+    scan_interval: 15
+    name: Honywood Edge Feeds Down
+    unique_id: honywood_edge_feeds_down
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.14.0
+
+  - <<: *hw_edge
+    name: Honywood Edge Outputs Down
+    unique_id: honywood_edge_outputs_down
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.15.0
+
+  - <<: *hw_edge
+    name: Honywood Edge Version
+    unique_id: honywood_edge_version
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.9.0
+    scan_interval: 3600
+
+  - <<: *hw_edge
+    name: Honywood Edge Uptime
+    unique_id: honywood_edge_uptime
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.10.0
+    unit_of_measurement: "h"
+    value_template: "{{ (value | int / 3600) | round(1) }}"
+    scan_interval: 60
+
+  - <<: *hw_edge
+    name: Honywood Edge Disk Free
+    unique_id: honywood_edge_disk_free
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.11.0
+    unit_of_measurement: "GB"
+    value_template: "{{ (value | int / 1024) | round(1) }}"
+    scan_interval: 300
+
+# Feeds: input state, input rate, everything sent, outputs down
+
+  - <<: *hw_edge
+    name: GB3JT Feed Input State
+    unique_id: gb3jt_feed_input_state
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.30.1.3.1
+
+  - <<: *hw_edge
+    name: GB3JT Feed Input Rate
+    unique_id: gb3jt_feed_input_rate
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.30.1.4.1
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+
+  - <<: *hw_edge
+    name: GB3JT Feed Output Rate
+    unique_id: gb3jt_feed_output_rate
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.30.1.10.1
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+
+  - <<: *hw_edge
+    name: GB3JT Feed Outputs Down
+    unique_id: gb3jt_feed_outputs_down
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.30.1.9.1
+
+  - <<: *hw_edge
+    name: GB3OO Feed Input State
+    unique_id: gb3oo_feed_input_state
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.30.1.3.2
+
+  - <<: *hw_edge
+    name: GB3OO Feed Input Rate
+    unique_id: gb3oo_feed_input_rate
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.30.1.4.2
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+
+  - <<: *hw_edge
+    name: GB3OO Feed Output Rate
+    unique_id: gb3oo_feed_output_rate
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.30.1.10.2
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+
+  - <<: *hw_edge
+    name: GB3OO Feed Outputs Down
+    unique_id: gb3oo_feed_outputs_down
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.30.1.9.2
+
+# Outputs: state (.31.1.7.<feed>.<output>) and rate (.31.1.8...)
+
+  - <<: *hw_edge
+    name: GB3JT BATC State
+    unique_id: gb3jt_batc_state
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.31.1.7.1.1
+
+  - <<: *hw_edge
+    name: GB3JT BATC Rate
+    unique_id: gb3jt_batc_rate
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.31.1.8.1.1
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+
+  - <<: *hw_edge
+    name: GB3JT HD State
+    unique_id: gb3jt_hd_state
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.31.1.7.1.2
+
+  - <<: *hw_edge
+    name: GB3JT UHD State
+    unique_id: gb3jt_uhd_state
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.31.1.7.1.3
+
+  - <<: *hw_edge
+    name: GB3OO BATC State
+    unique_id: gb3oo_batc_state
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.31.1.7.2.1
+
+  - <<: *hw_edge
+    name: GB3OO BATC Rate
+    unique_id: gb3oo_batc_rate
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.31.1.8.2.1
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+
+  - <<: *hw_edge
+    name: GB3OO HD State
+    unique_id: gb3oo_hd_state
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.31.1.7.2.2
+
+# Public viewing
+
+  - <<: *hw_edge
+    name: Public Viewing State
+    unique_id: public_viewing_state
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.40.0
+
+  - <<: *hw_edge
+    name: Public Viewing Viewers
+    unique_id: public_viewing_viewers
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.41.0
+    unit_of_measurement: "viewers"
+
+  - <<: *hw_edge
+    name: Public Viewing Limit
+    unique_id: public_viewing_limit
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.42.0
+    scan_interval: 300
+
+  - <<: *hw_edge
+    name: Public Viewing Streams
+    unique_id: public_viewing_streams
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.43.0
+    scan_interval: 60
+
+  - <<: *hw_edge
+    name: Public Viewing Streams Live
+    unique_id: public_viewing_streams_live
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.44.0
+
+  - <<: *hw_edge
+    name: Public Viewing Output Rate
+    unique_id: public_viewing_output_rate
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.45.0
+    unit_of_measurement: "Mbit/s"
+    value_template: "{{ (value | int / 1000) | round(2) }}"
+
+# Viewers per stream (.50.1.4.<stream>), summed per repeater in PART 2
+
+  - <<: *hw_edge
+    name: Viewers gb3jt
+    unique_id: viewers_gb3jt
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.50.1.4.1
+
+  - <<: *hw_edge
+    name: Viewers gb3jt-1
+    unique_id: viewers_gb3jt_1
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.50.1.4.2
+
+  - <<: *hw_edge
+    name: Viewers gb3jt-2
+    unique_id: viewers_gb3jt_2
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.50.1.4.3
+
+  - <<: *hw_edge
+    name: Viewers gb3oo
+    unique_id: viewers_gb3oo
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.50.1.4.4
+
+  - <<: *hw_edge
+    name: Viewers gb3oo-1
+    unique_id: viewers_gb3oo_1
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.50.1.4.5
+
+  - <<: *hw_edge
+    name: Viewers gb3oo-2
+    unique_id: viewers_gb3oo_2
+    baseoid: .1.3.6.1.4.1.8072.9999.1.4.50.1.4.6
+
+
+template:
+
+  - sensor:
+      - name: "GB3JT Feed"
+        unique_id: gb3jt_feed_words
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
+             .get(states('sensor.gb3jt_feed_input_state'), 'No reply') }}
+        icon: >
+          {{ 'mdi:access-point' if is_state('sensor.gb3jt_feed_input_state', '1') else 'mdi:access-point-off' }}
+
+      - name: "GB3OO Feed"
+        unique_id: gb3oo_feed_words
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
+             .get(states('sensor.gb3oo_feed_input_state'), 'No reply') }}
+        icon: >
+          {{ 'mdi:access-point' if is_state('sensor.gb3oo_feed_input_state', '1') else 'mdi:access-point-off' }}
+
+      - name: "GB3JT BATC"
+        unique_id: gb3jt_batc_words
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
+             .get(states('sensor.gb3jt_batc_state'), 'No reply') }}
+
+      - name: "GB3JT HD"
+        unique_id: gb3jt_hd_words
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
+             .get(states('sensor.gb3jt_hd_state'), 'No reply') }}
+
+      - name: "GB3JT UHD"
+        unique_id: gb3jt_uhd_words
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
+             .get(states('sensor.gb3jt_uhd_state'), 'No reply') }}
+
+      - name: "GB3OO BATC"
+        unique_id: gb3oo_batc_words
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
+             .get(states('sensor.gb3oo_batc_state'), 'No reply') }}
+
+      - name: "GB3OO HD"
+        unique_id: gb3oo_hd_words
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Stopped'}
+             .get(states('sensor.gb3oo_hd_state'), 'No reply') }}
+
+      - name: "Public Viewing"
+        unique_id: public_viewing_words
+        state: >
+          {{ {'1': 'Live', '2': 'Waiting', '3': 'Retrying', '4': 'Off'}
+             .get(states('sensor.public_viewing_state'), 'No reply') }}
+        icon: mdi:television-play
+
+      - name: "GB3JT Viewers"
+        unique_id: gb3jt_viewers_total
+        unit_of_measurement: "viewers"
+        state: >
+          {{ states('sensor.viewers_gb3jt') | int(0)
+             + states('sensor.viewers_gb3jt_1') | int(0)
+             + states('sensor.viewers_gb3jt_2') | int(0) }}
+        icon: mdi:account-group
+
+      - name: "GB3OO Viewers"
+        unique_id: gb3oo_viewers_total
+        unit_of_measurement: "viewers"
+        state: >
+          {{ states('sensor.viewers_gb3oo') | int(0)
+             + states('sensor.viewers_gb3oo_1') | int(0)
+             + states('sensor.viewers_gb3oo_2') | int(0) }}
+        icon: mdi:account-group
+
+      - name: "Honywood Edge Health"
+        unique_id: honywood_edge_health
+        state: >
+          {% set f = states('sensor.honywood_edge_feeds_down') %}
+          {% set o = states('sensor.honywood_edge_outputs_down') %}
+          {% if f in ['unknown', 'unavailable'] %} No reply
+          {% elif f | int == 0 and o | int == 0 %} All well
+          {% else %} {{ f }} feed(s), {{ o }} output(s) down
+          {% endif %}
+        icon: >
+          {{ 'mdi:check-circle' if is_state('sensor.honywood_edge_feeds_down', '0')
+             and is_state('sensor.honywood_edge_outputs_down', '0') else 'mdi:alert-circle' }}
+
+
+# An alarm for automations.yaml (adjust the notify service):
+#
+# - alias: "Honywood Edge: something is down"
+#   trigger:
+#     - platform: template
+#       value_template: >
+#         {{ states('sensor.honywood_edge_feeds_down') | int(0) > 0
+#            or states('sensor.honywood_edge_outputs_down') | int(0) > 0 }}
+#       for: "00:02:00"
+#   action:
+#     - service: notify.notify            # CHANGE-ME
+#       data:
+#         message: "Honywood Edge: {{ states('sensor.honywood_edge_health') }}"

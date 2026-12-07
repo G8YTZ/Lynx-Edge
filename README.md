@@ -120,9 +120,10 @@ For an audience: one SRT port, as many viewers as your upload allows, and every 
 - **SRT port:** 8890 is the usual. Forward this one UDP port on your router to the edge box; nothing else needs to face the internet.
 - **Public name:** The DNS name viewers use (for example `watch.lynx-datv.uk`). It only builds the viewer URLs on the dashboard.
 - **This box's stream name:** For example `gb3jt`. It's fed straight from the input, with no extra hop.
-- **Streams from other repeaters:** For example `gb3oo, gb3jv:10` (`:10` limits that stream to ten viewers).
+- **Streams from other repeaters:** For example `gb3oo, gb3oo-1, gb3jv:10` (`:10` limits that repeater to ten viewers, its programme streams included).
 - **Networks allowed to send a stream in:** Your LAN and SD-WAN, for example `127.0.0.1/32, 192.168.0.0/16`. Nobody else can publish, so nobody can hijack a stream.
-- **Viewer limit:** For all streams together. Every viewer is a full copy of the stream: 20 viewers at 2 Mb/s need 40 Mb/s of upload.
+- **Viewer limit, all streams:** For every stream together. Every viewer is a full copy of the stream: 20 viewers at 2 Mb/s need 40 Mb/s of upload.
+- **Its viewer limit:** This box's own repeater, all its streams together.
 
 **Viewers** open:
 
@@ -144,13 +145,29 @@ It runs on Linux. Lynx-Edge builds the hub (`hub/lynx_srt_hub.c`, using the SRT 
 
 ## Two feeds on one box
 
-A Lynx-Edge has one input. For a second repeater's feed on the same box (a distribution box taking GB3OO and GB3JT, each with its own BATC stream), install a second Lynx-Edge beside the first:
+A Lynx-Edge has one input. A distribution box taking several repeaters' feeds (Honywood takes GB3OO and GB3JT, each with its own BATC stream) runs one Lynx-Edge per repeater. Install the second beside the first:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/install.sh | LYNX_EDGE_INSTANCE=gb3oo LYNX_EDGE_GUI_PORT=8082 LYNX_EDGE_SRT_PORT=9000 bash
+curl -fsSL https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/install.sh | LYNX_EDGE_INSTANCE=gb3oo bash
 ```
 
-It lives in `~/lynx-edge-gb3oo`, runs as the `lynx-edge-gb3oo` service, and has its own web page (8082), SRT input (9000) and internal ports, so the two never meet. **Both are configured from the first one's page (8081):** a tab per repeater at the top (GB3JT, GB3OO), so only the one web port need be open; the second's own port (8082) still works on the box itself. SNMP and Public viewing stay with the first one: to show the second feed to viewers, give the second Lynx-Edge an SRT output as **Caller** to `127.0.0.1`, port 8890, stream ID `publish:gb3oo`, and add `gb3oo` to the first one's **Streams from other repeaters**.
+It lives in `~/lynx-edge-gb3oo` and runs as the `lynx-edge-gb3oo` service, with its own SRT input, web port and internal ports, chosen by the installer so they never meet the first one's (the second gets input 9000 and web 8082, the third 9001 and 8083, and so on; `LYNX_EDGE_SRT_PORT` and `LYNX_EDGE_GUI_PORT` pick your own). Each one runs on its own, so a feed restarting or misbehaving never touches the others.
+
+**One page for all of them.** The first one's page (8081) has a tab per repeater, named from each input's name (`Lynx-Edge-GB3OO` shows as GB3OO), so only the one web port need be reachable. **Update** on any tab updates every Lynx-Edge on the box. **SNMP** on the first answers for the whole box (see Monitoring). **Public viewing** runs on one of them, normally the first; the others' tabs say so instead of offering its settings.
+
+**A second repeater into Public viewing:** On its tab, add SRT outputs as **Caller** to `127.0.0.1` port 8890, **Copy**: the whole stream (`publish:gb3oo`, All programmes) and one per programme (`publish:gb3oo-1`, Programme 1; `publish:gb3oo-2`, Programme 2). On the Public viewing tab add those names to **Streams from other repeaters**. The signal flow shows these outputs as Public viewing.
+
+### Adding a repeater
+
+1. **On the distribution box:** Install another instance (above).
+2. **Router and firewall:** Forward its SRT input port (UDP) to the box, from the repeater's fixed address only, and allow the same on the box: `sudo ufw allow from ADDRESS to any port 9001 proto udp`.
+3. **At the repeater:** An SRT output from its Lynx-Edge (or Lynx-Tx) as **Caller** to the box's public name and that port, **Copy**, All programmes. Latency: four times the round trip, 200 ms on a UK fibre path.
+4. **Its tab on the box:** Its BATC output, and its Public viewing outputs (above). Names by the convention: input `Lynx-Edge-GB3XX`, source label `Lynx-Tx GB3XX`, outputs `BATC GB3XX`, `GB3XX HD`, `GB3XX UHD`, `GB3XX`.
+5. **Public viewing:** Add `gb3xx, gb3xx-1, gb3xx-2` to the list, with a limit if wanted (`gb3xx:20`), and raise the overall limit to suit the box's upload.
+6. **Lynx on Enigma2:** The repeater needs an `"srt"` entry in Lynx's repeater list (G8YTZ/Lynx-Enigma2, `data/repeaters.json`) before boxes show it.
+7. **BATC:** Enable the box's BATC output only once the repeater's own has been switched off: BATC takes a stream key from one place at a time.
+
+**Passphrases:** From a Windows Lynx-Edge to a Linux one, SRT encryption currently fails ("aborted for security reasons") although both ends hold the same passphrase: leave it empty at both ends and rely on the port forward and firewall taking that one address only. Linux to Linux is fine.
 
 ## Updating
 
@@ -234,6 +251,16 @@ To use them:
 - **Merge, don't paste:** If `configuration.yaml` already has `sensor:` or `template:`, add the entries under the existing key.
 - **Then:** Developer tools, YAML, Check configuration, and Settings, System, Restart. SNMP sensors only load when Home Assistant starts.
 
+**A whole distribution box** (several repeaters, Public viewing): three more files, from Honywood's working set-up with GB3OO and GB3JT:
+
+| File | What it is | Where it goes |
+|---|---|---|
+| [`lynx_edge_box_package.yaml`](docs/home-assistant/lynx_edge_box_package.yaml) | A Home Assistant package: the box-wide SNMP sensors (each feed, each output, Public viewing, viewers per repeater) and their states in words | `config/packages/`, with `homeassistant: packages: !include_dir_named packages` in `configuration.yaml` |
+| [`lynx_edge_box_view.yaml`](docs/home-assistant/lynx_edge_box_view.yaml) | A whole view: a live diagram of how the repeaters reach BATC and the viewers, a column per repeater, Public viewing, the box, and 24-hour graphs | A new view, edited in YAML |
+| [`lynx_edge_box_flow.svg`](docs/home-assistant/lynx_edge_box_flow.svg) | The diagram's picture | `config/www/lynx/` (restart once if `www` is new) |
+
+Output and stream sensors go by position (the box's feeds in tab order, each feed's outputs in Config order, the streams in Public viewing's order), so adding or reordering moves the numbers on; the package's comments list them.
+
 ### The MIB
 
 [`mibs/LYNX-MIB.txt`](mibs/LYNX-MIB.txt) is the Lynx family's one MIB: Lynx-Tx (`.1`), Lynx-Rx (`.2`, reserved), Lynx Deck (`.3`) and Lynx-Edge (`.4`). The master copy lives in [Lynx-DATV-Tx](https://github.com/G8YTZ/Lynx-DATV-Tx), with a family table in its Monitoring Guide. Load it into an SNMP browser to see the names; Home Assistant needs only the numbers.
@@ -255,7 +282,7 @@ Watch each card's speed and bitrate as you add outputs. As a guide, an Intel N95
 - **No login on the web GUI:** Keep port 8081 on your LAN or VPN.
 - **Stream keys stay local:** They live in `lynx_edge_config.json`, which is never part of the repository.
 - **Speed:** Each card shows ffmpeg's speed. It settles at 1.00x on a live feed; anything that stays below 1.0x means that output can't keep up.
-- **Copy outputs** remux the stream: picture and sound are untouched, but SI tables such as the EPG aren't carried.
+- **Copy outputs** with TSDuck (the usual) carry everything as transmitted, guide and time included. Only without TSDuck do they fall back to ffmpeg, which drops the guide and keeps one programme.
 
 ## Licence
 

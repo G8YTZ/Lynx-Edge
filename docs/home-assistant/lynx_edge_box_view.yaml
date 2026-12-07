@@ -1,0 +1,279 @@
+# Lovelace view: Lynx-Edge Honywood (the whole page)
+# Dashboard, three dots, Edit dashboard, add a view, then the view's three
+# dots, Edit in YAML, and paste all of this in place of what is there.
+# Core cards only; needs packages/lynx_edge_box_package.yaml, and the diagram
+# lynx_edge_box_flow.svg saved as config/www/lynx/lynx_edge_box_flow.svg.
+
+title: Honywood Edge
+path: honywood-edge
+icon: mdi:broadcast
+type: sections
+max_columns: 4
+sections:
+
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: How it links together
+        icon: mdi:sitemap-outline
+      - type: picture-elements
+        image: /local/lynx/lynx_edge_box_flow.svg
+        grid_options:
+          columns: full
+        elements:
+          - type: state-label
+            entity: sensor.gb3oo_feed
+            prefix: "Feed "
+            style:
+              left: 15%
+              top: 30.7%
+              color: "#ffffff"
+              font-size: 15px
+              font-weight: 600
+              white-space: nowrap
+          - type: state-label
+            entity: sensor.gb3oo_feed_input_rate
+            prefix: ""
+            style:
+              left: 33.3%
+              top: 19.6%
+              color: "#ffd200"
+              font-size: 14px
+              font-weight: 600
+              white-space: nowrap
+          - type: state-label
+            entity: sensor.gb3jt_feed
+            prefix: "Feed "
+            style:
+              left: 15%
+              top: 86.2%
+              color: "#ffffff"
+              font-size: 15px
+              font-weight: 600
+              white-space: nowrap
+          - type: state-label
+            entity: sensor.gb3jt_feed_input_rate
+            prefix: ""
+            style:
+              left: 33.3%
+              top: 88.4%
+              color: "#ffd200"
+              font-size: 14px
+              font-weight: 600
+              white-space: nowrap
+          - type: state-label
+            entity: sensor.honywood_edge_health
+            prefix: ""
+            style:
+              left: 50.8%
+              top: 58.2%
+              color: "#ffffff"
+              font-size: 16px
+              font-weight: 700
+              white-space: nowrap
+          - type: state-label
+            entity: sensor.gb3oo_batc_rate
+            prefix: "GB3OO "
+            style:
+              left: 85.8%
+              top: 28.4%
+              color: "#ffd200"
+              font-size: 14px
+              font-weight: 600
+              white-space: nowrap
+          - type: state-label
+            entity: sensor.gb3jt_batc_rate
+            prefix: "GB3JT "
+            style:
+              left: 85.8%
+              top: 32.9%
+              color: "#ffd200"
+              font-size: 14px
+              font-weight: 600
+              white-space: nowrap
+          - type: state-label
+            entity: sensor.public_viewing_viewers
+            prefix: ""
+            style:
+              left: 85.8%
+              top: 84.9%
+              color: "#ffffff"
+              font-size: 16px
+              font-weight: 700
+              white-space: nowrap
+          - type: state-label
+            entity: sensor.public_viewing_output_rate
+            prefix: ""
+            style:
+              left: 68.3%
+              top: 88.4%
+              color: "#ffd200"
+              font-size: 14px
+              font-weight: 600
+              white-space: nowrap
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: GB3OO
+        icon: mdi:radio-tower
+      - type: tile
+        entity: sensor.gb3oo_feed
+        name: Feed from Folkestone
+        grid_options:
+          columns: full
+      - type: tile
+        entity: sensor.gb3oo_feed_input_rate
+        name: In
+        icon: mdi:download-network
+      - type: tile
+        entity: sensor.gb3oo_feed_output_rate
+        name: Out
+        icon: mdi:upload-network
+      - type: tile
+        entity: sensor.gb3oo_batc
+        name: BATC
+        icon: mdi:youtube-tv
+      - type: tile
+        entity: sensor.gb3oo_batc_rate
+        name: BATC rate
+        icon: mdi:speedometer
+      - type: tile
+        entity: sensor.gb3oo_hd
+        name: HD (programme 1)
+        icon: mdi:television
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: GB3JT
+        icon: mdi:radio-tower
+      - type: tile
+        entity: sensor.gb3jt_feed
+        name: Feed from Lynx-Tx
+        grid_options:
+          columns: full
+      - type: tile
+        entity: sensor.gb3jt_feed_input_rate
+        name: In
+        icon: mdi:download-network
+      - type: tile
+        entity: sensor.gb3jt_feed_output_rate
+        name: Out
+        icon: mdi:upload-network
+      - type: tile
+        entity: sensor.gb3jt_batc
+        name: BATC
+        icon: mdi:youtube-tv
+      - type: tile
+        entity: sensor.gb3jt_batc_rate
+        name: BATC rate
+        icon: mdi:speedometer
+      - type: tile
+        entity: sensor.gb3jt_hd
+        name: HD (programme 1)
+        icon: mdi:television
+      - type: tile
+        entity: sensor.gb3jt_uhd
+        name: UHD (programme 2)
+        icon: mdi:image-multiple
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Public viewing
+        icon: mdi:television-play
+      - type: gauge
+        entity: sensor.public_viewing_viewers
+        name: Viewers (all streams)
+        min: 0
+        max: 30
+        needle: true
+        severity:
+          green: 0
+          yellow: 20
+          red: 27
+        grid_options:
+          columns: full
+      - type: tile
+        entity: sensor.public_viewing
+        name: Hub
+      - type: tile
+        entity: sensor.public_viewing_output_rate
+        name: Sent to viewers
+        icon: mdi:upload-network
+      - type: tile
+        entity: sensor.public_viewing_streams_live
+        name: Streams live
+        icon: mdi:play-network
+      - type: tile
+        entity: sensor.public_viewing_streams
+        name: Streams
+        icon: mdi:format-list-bulleted
+      - type: tile
+        entity: sensor.gb3jt_viewers
+        name: GB3JT viewers
+      - type: tile
+        entity: sensor.gb3oo_viewers
+        name: GB3OO viewers
+
+  - type: grid
+    cards:
+      - type: heading
+        heading: Honywood box
+        icon: mdi:server-network
+      - type: tile
+        entity: sensor.honywood_edge_health
+        name: Health
+        grid_options:
+          columns: full
+      - type: tile
+        entity: sensor.honywood_edge_feeds_down
+        name: Feeds down
+        icon: mdi:access-point-off
+      - type: tile
+        entity: sensor.honywood_edge_outputs_down
+        name: Outputs down
+        icon: mdi:arrow-decision-outline
+      - type: tile
+        entity: sensor.honywood_edge_version
+        name: Lynx-Edge
+        icon: mdi:tag-outline
+      - type: tile
+        entity: sensor.honywood_edge_uptime
+        name: Up
+        icon: mdi:timer-outline
+      - type: tile
+        entity: sensor.honywood_edge_disk_free
+        name: Disk free
+        icon: mdi:harddisk
+
+  - type: grid
+    column_span: 4
+    cards:
+      - type: heading
+        heading: Last 24 hours
+        icon: mdi:chart-line
+      - type: history-graph
+        title: Viewers
+        hours_to_show: 24
+        grid_options:
+          columns: full
+        entities:
+          - entity: sensor.gb3jt_viewers
+            name: GB3JT
+          - entity: sensor.gb3oo_viewers
+            name: GB3OO
+      - type: history-graph
+        title: Data
+        hours_to_show: 24
+        grid_options:
+          columns: full
+        entities:
+          - entity: sensor.gb3jt_feed_input_rate
+            name: GB3JT in
+          - entity: sensor.gb3oo_feed_input_rate
+            name: GB3OO in (Folkestone's 1 TB)
+          - entity: sensor.public_viewing_output_rate
+            name: To viewers
