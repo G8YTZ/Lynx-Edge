@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.14.1"
+VERSION = "0.14.2"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -416,6 +416,7 @@ def media_signature(m: dict) -> tuple:
 
 def redact(text: str) -> str:
     text = re.sub(r"(passphrase=)[^&\s\"']+", r"\1***", text)
+    text = re.sub(r"(--passphrase\s+)(?:'[^']*'|\"[^\"]*\"|\S+)", r"\1***", text)
     return re.sub(r"(rtmps?://[^\s/]+/[^\s/]+/)[^\s\"']+", r"\1***", text)
 
 

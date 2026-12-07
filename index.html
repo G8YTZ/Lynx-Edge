@@ -377,7 +377,14 @@ function drawData(d) {
   $("#data").innerHTML = `<div class="dtext">${txt}</div>${bar}`;
 }
 
+function selecting() {
+  // Text being selected (to copy a log): redrawing the cards would drop it.
+  const sel = window.getSelection && window.getSelection();
+  return !!(sel && !sel.isCollapsed && $("#cards").contains(sel.anchorNode));
+}
+
 async function refresh() {
+  if (selecting()) return;
   try {
     const st = await api("/api/status");
     progs = st.programmes || [];
