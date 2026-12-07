@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.14.3"
+VERSION = "0.14.4"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1517,7 +1517,9 @@ def instances() -> list:
         call = re.search(r"(?<![A-Z0-9])((?:[A-Z]{1,2}|\d[A-Z])\d{1,2}[A-Z]{1,4})(?![A-Z0-9])", name.upper())
         label = call.group(1) if call else (re.sub(r"^lynx[- ]edge[- ]*", "", name, flags=re.I) or name)
         me = d.resolve() == BASE
+        hub = c.get("hub") or {}
         out.append({"dir": d.name, "label": label, "port": port, "self": me,
+                    "hub": bool(hub.get("enabled")), "hub_port": int(hub.get("port", 8890) or 8890),
                     "path": "/" if me else f"/r/{d.name}/"})
     return out
 

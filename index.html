@@ -15,6 +15,7 @@
   header h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: .5px; }
   header h1 span { font-weight: 400; opacity: .85; }
   #repTabs { display: flex; gap: 6px; }
+  #pvElsewhere a { color: #fff; font-weight: 700; }
   #repTabs a { color: #fff; text-decoration: none; font-weight: 700; padding: 6px 14px; border-radius: 8px; background: rgba(0,0,0,.22); }
   #repTabs a.on { background: #fff; color: var(--red); }
   nav { display: flex; gap: 4px; margin-left: auto; }
@@ -138,9 +139,10 @@
         <div><label>Stream ID<input data-k="input.streamid"></label></div>
       </div>
     </div>
-    <div class="panel">
+    <div class="panel" id="pvCfgPanel">
       <h2>Public viewing</h2>
-      <div class="grid">
+      <p class="hint" id="pvElsewhere" style="display:none"></p>
+      <div class="grid" id="pvCfgGrid">
         <div><label>Public viewing<select data-k="hub.enabled" data-bool="1"><option value="false">Off</option><option value="true">On</option></select></label></div>
         <div><label>SRT port (UDP)<input data-k="hub.port" type="number" min="1" max="65535"></label></div>
         <div><label>Latency ms<input data-k="hub.latency_ms" type="number" min="20" max="8000"></label></div>
@@ -404,6 +406,24 @@ async function refresh() {
   }
 }
 
+async function pvElsewhere() {
+  // One hub per box: on a tab whose Lynx-Edge does not run it while another
+  // one does, say where it is instead of offering fields that do nothing.
+  let other = null;
+  try {
+    const list = (await (await fetch("/api/instances")).json()).instances || [];
+    const here = location.pathname.replace(/index\.html$/, "");
+    other = cfg.hub.enabled ? null : list.find(i => i.hub && i.path !== here);
+  } catch (e) {}
+  const grid = $("#pvCfgGrid"), note = $("#pvElsewhere");
+  let next = grid.nextElementSibling;
+  const parts = [grid];
+  while (next) { parts.push(next); next = next.nextElementSibling; }
+  parts.forEach(el => el.style.display = other ? "none" : "");
+  note.style.display = other ? "" : "none";
+  if (other) note.innerHTML = `Public viewing runs on the <a href="${other.path}">${esc(other.label)}</a> tab: its viewer limits and the list of streams are set there. This feed reaches it through an SRT output to 127.0.0.1:${esc(String(other.hub_port || 8890))}.`;
+}
+
 async function loadRepTabs() {
   // Every Lynx-Edge on this box, asked of the one the browser is talking to.
   try {
@@ -471,6 +491,7 @@ async function loadCfg() {
     if (el.tagName === "SELECT" && el.selectedIndex < 0) el.selectedIndex = 0;
     if (el.type === "number" && el.value === "") el.value = 0;
   });
+  pvElsewhere();
   drawOutCfg();
   setMsg("");
 }
