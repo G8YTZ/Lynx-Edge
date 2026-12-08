@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.16.3"
+VERSION = "0.16.4"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -822,11 +822,18 @@ outputs: dict = {}
 
 def _stream_changed(old: tuple, new: tuple) -> None:
     """Programmes or codecs changed (AAC to AC-3, a second programme...): the
-    re-encoding outputs restart to pick it up; TSDuck copies carry on."""
-    ingest.add_log(f"stream changed {old} -> {new}: restarting re-encoding outputs")
+    re-encoding outputs restart to pick it up, and so do the copies of one
+    programme. Those rebuild the tables (TSDuck zap), and zap keeps the PMT it
+    first saw while the version number stays the same, which it does when
+    Lynx-Tx restarts (version 0 again): GB3JT's AC-3 went on being announced
+    as AAC on gb3jt-1, silent on the Apple TV (8 Dec 2026). Copies of the
+    whole stream pass the new tables on as they are and carry on."""
+    ingest.add_log(f"stream changed {old} -> {new}: restarting re-encoding outputs "
+                   "and single-programme copies")
     with lock:
         redo = [outputs[o["id"]] for o in cfg["outputs"]
-                if o["id"] in outputs and not tsp_copy(o)]
+                if o["id"] in outputs
+                and (not tsp_copy(o) or int(o.get("programme", 0) or 0))]
     for p in redo:
         if p.want:
             p.restart()
