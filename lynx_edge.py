@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.16.2"
+VERSION = "0.16.3"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1114,6 +1114,18 @@ def check_update(force: bool = False) -> dict:
             "available": bool(latest) and _vtuple(latest) > _vtuple(VERSION)}
 
 
+def udp_buffer_low() -> bool:
+    """True on Linux when the kernel caps socket buffers below the 4 MB the
+    copies and re-encodes ask for (net.core.rmem_max as shipped: about
+    200 kB). An Update can't change it (the service isn't root), so the page
+    says how; the installer sets it (Honywood, 7 Dec 2026)."""
+    try:
+        with open("/proc/sys/net/core/rmem_max") as f:
+            return int(f.read().strip()) < 4194304
+    except (OSError, ValueError):
+        return False                      # not Linux
+
+
 def apply_update() -> str:
     data = _fetch(cfg.get("update_zip_url", UPDATE_ZIP_URL), timeout=60)
     z = zipfile.ZipFile(io.BytesIO(data))
@@ -1706,6 +1718,7 @@ def api_status():
     return {"version": VERSION, "input": inp, "outputs": outs, "data": data,
             "edge_label": cfg.get("edge_label", "Lynx-Edge"),
             "http_port": cfg.get("http_port", 8081), "snmp": snmp_status(), "tsduck": tsp,
+            "udp_buffer_low": udp_buffer_low(),
             "programmes": meter.program_list() if meter else [], "hub": pv}
 
 

@@ -415,7 +415,8 @@ async function refresh() {
     for (const k of openLogs) loadLog(k);
     const sn = st.snmp || {};
     const tsTxt = st.tsduck === false ? ` · <span style="color:#f59e0b">TSDuck not found: SRT copies are repackaged (one programme, no EPG). Run the installer.</span>` : "";
-    const snmpTxt = tsTxt + (!sn.enabled ? "" : sn.error ? ` · <span style="color:#e5484d">SNMP: ${esc(sn.error)}</span>` : ` · SNMP :${sn.port}`);
+    const bufTxt = st.udp_buffer_low ? ` · <span style="color:#f59e0b">UDP buffers too small: packets can be lost (glitches). Run the installer again, or: echo net.core.rmem_max=16777216 | sudo tee /etc/sysctl.d/90-lynx-edge.conf && sudo sysctl --system, then restart Lynx-Edge.</span>` : "";
+    const snmpTxt = tsTxt + bufTxt + (!sn.enabled ? "" : sn.error ? ` · <span style="color:#e5484d">SNMP: ${esc(sn.error)}</span>` : ` · SNMP :${sn.port}`);
     if (!updating && Date.now() > msgUntil) $("#foot").innerHTML = `Lynx-Edge v${esc(st.version)} · G8YTZ${snmpTxt} · updated ${new Date().toLocaleTimeString("en-GB")}` +
       ` · <a href="#" onclick="checkUpdate(true);return false">check for updates</a>`;
   } catch (e) {
