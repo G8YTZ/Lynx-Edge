@@ -4,6 +4,8 @@
 
 Part of the Lynx family of amateur DATV tools by G8YTZ.
 
+**Not just for Lynx.** Lynx-Edge was built as the distribution stage of a Lynx chain (Lynx-Tx at the repeater, Lynx-Edge passing the stream on, Lynx receivers and apps watching), but it takes any MPEG transport stream over SRT. OBS, vMix, ffmpeg, a hardware encoder or a phone app such as Larix can feed it, and it does the same job for them: one feed in, BATC and as many SRT copies or re-encodes out as the line will carry. See [Feeding it from OBS or anything else](#feeding-it-from-obs-or-anything-else).
+
 ![Lynx-Edge dashboard at GB3JT: the Lynx-Tx tap in, two programmes, out to BATC by RTMP and an SRT copy as transmitted](docs/dashboard.png)
 
 ```
@@ -89,6 +91,29 @@ On an ARM board there's no Quick Sync: copy outputs are unaffected, and any re-e
 4. On the Lynx-Tx, set **SRT out** to call `<edge-box>:9000`.
 
 The diagram goes green, leg by leg, as each one comes up. (The screenshots show software H.264, because they were taken on a test box without Quick Sync; on an Intel mini PC, choose the Quick Sync options.)
+
+## Feeding it from OBS or anything else
+
+Anything that sends an **MPEG transport stream over SRT** will do. H.264 or H.265 video, AAC, MP2 or AC-3 sound. Lynx-Edge listens and the sender calls it.
+
+1. **Lynx-Edge:** Config, **Input**: Listener, port 9000, latency 200 ms (more over the internet: about four times the round trip). Leave the passphrase and stream ID empty to start with, then save.
+2. **The sender**, here OBS: Settings, Stream, Service **Custom...**, Server:
+   ```
+   srt://<edge-box>:9000?mode=caller&latency=200000
+   ```
+   OBS takes the latency in microseconds (200000 is 200 ms). Leave the Stream Key empty. Start Streaming.
+   - **ffmpeg:** `ffmpeg -re -i input.mp4 -c copy -f mpegts "srt://<edge-box>:9000?mode=caller&latency=200000"`
+   - **A hardware encoder or app:** SRT, caller mode, `<edge-box>` port 9000, MPEG-TS.
+3. Within a few seconds the input card goes **LIVE** with the bit rate and the format ("In: H.264 1080p30 · AAC stereo"). Then add your outputs as above.
+
+If the input stays on **WAITING**:
+
+- **Something else has the port.** VLC or another test listener on 9000 stops Lynx-Edge opening it; close it first.
+- **The firewall.** The Windows installer opens the SRT port for **Private and Domain** networks only, and a virtual machine's network often comes up as **Public**. Windows asks per program, so VLC can get through where Lynx-Edge can't. Set the network to Private (Settings, Network and internet, the adapter, Network profile type), or open the port for every profile in an administrator PowerShell: `New-NetFirewallRule -DisplayName "Lynx-Edge SRT in" -Direction Inbound -Protocol UDP -LocalPort 9000 -Action Allow`. On Linux: `sudo ufw allow 9000/udp` (or from the sender's address only).
+- **Passphrase or stream ID.** Both must match exactly at each end, or both be empty.
+- **The log.** The input card's **Log** button shows what TSDuck makes of each attempt: a refusal, a wrong passphrase, or nothing arriving at all.
+
+A source that isn't Lynx-Tx usually has one programme, so the programme menus show just that one; everything else works the same.
 
 ## Watching an SRT output
 
