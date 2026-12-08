@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.16.5"
+VERSION = "0.16.6"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -291,16 +291,21 @@ def video_args(o: dict, v: str) -> list:
             args += ["-vf", f"scale=-2:'min({h},ih)'"]
     br = int(o.get("video_bitrate_k", 4000))
     enc = v.replace("_qsv", "_vaapi") if v.endswith("_qsv") and intel_route() == "vaapi" else v
-    # Constant bit rate with a one-second buffer: the rate set is the rate
-    # sent, second by second. VBR on VA-API with a two-second buffer peaked
-    # at 7 Mb/s for 4000 k set (Honywood to BATC, 8 Dec 2026), and BATC pays
-    # for every bit it sends on to each viewer.
-    args += ["-c:v", enc, "-b:v", f"{br}k", "-maxrate", f"{br}k",
-             "-bufsize", f"{br}k", "-g", str(int(o.get("gop", 50)))]
+    # Constant bit rate with a one-second buffer unless a higher peak is set:
+    # the rate set is the rate sent, second by second. VBR on VA-API with a
+    # two-second buffer peaked at 7 Mb/s for 4000 k set (Honywood to BATC,
+    # 8 Dec 2026), and BATC pays for every bit it sends on to each viewer.
+    # With a peak (BATC were happy with the ATEM's 2 Mb/s VBR): the average
+    # is the rate set, and no second goes above the peak.
+    peak = int(o.get("video_peak_k", 0) or 0)
+    vbr = peak > br
+    top = peak if vbr else br
+    args += ["-c:v", enc, "-b:v", f"{br}k", "-maxrate", f"{top}k",
+             "-bufsize", f"{top}k", "-g", str(int(o.get("gop", 50)))]
     if v == "libx264":
         args += ["-preset", "veryfast", "-tune", "zerolatency", "-pix_fmt", "yuv420p"]
     elif enc.endswith("_vaapi"):
-        args += ["-rc_mode", "CBR"]
+        args += ["-rc_mode", "VBR" if vbr else "CBR"]
     else:
         args += ["-preset", o.get("qsv_preset", "slower")]
     return args

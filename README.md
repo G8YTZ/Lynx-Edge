@@ -18,7 +18,7 @@ Lynx-Tx --SRT--> TSDuck ingest --> fan-out --+--> ffmpeg  RTMP H.264 1080p --> B
 
 - **Ingest:** Listens for the Lynx-Tx SRT tap (or calls it) and takes the stream in untouched, with TSDuck.
 - **Independent outputs:** Every output runs in its own process. If BATC drops, nothing else notices, and each output retries on its own.
-- **RTMP outputs:** H.264 on Intel Quick Sync (decode, scale and encode all on the GPU), software x264, or H.265 copy for Enhanced RTMP. AAC stereo sound, mixed down from 5.1 when needed.
+- **RTMP outputs:** H.264 on Intel Quick Sync (decode, scale and encode all on the GPU), software x264, or H.265 copy for Enhanced RTMP. AAC stereo sound, mixed down from 5.1 when needed. Constant bit rate by default (the rate set is the rate sent); give a **peak** above it for variable rate, where the rate set is the average and no second goes over the peak. For BATC, about 1 Mb/s on average is kind to their bandwidth bill: 1080p at 1000 kb/s average with a 2000 kb/s peak, AAC 128 kb/s.
 - **SRT outputs:** Copy, bit for bit as transmitted: both programmes, 5.1 sound, the programme guide (EPG), the NIT and the time, sent by TSDuck. Or re-encode to H.265 or H.264 at a lower resolution and bitrate (one programme; sound passed through).
 - **Public viewing:** Many viewers on one SRT port, every packet untouched, with streams from other repeaters alongside this box's own. A live list of who's watching, with Disconnect and Block. (Linux.)
 - **Caller or listener:** An SRT output either dials out to a server, or listens so a viewer (VLC, the Lynx Apple TV app) can dial in.

@@ -480,7 +480,8 @@ const OUT_FIELDS = {
          ["video","Video","select:h264_qsv=H.264 Quick Sync (Intel GPU)|libx264=H.264 software|copy=Copy H.265 (Enhanced RTMP only)"],
          ["programme","Programme","prog"],
          ["scale","Output resolution (16:9)","select:source=Same as source|2160=2160p UHD|1080=1080p|720=720p"],
-         ["video_bitrate_k","Video kb/s","number"],["audio_bitrate_k","AAC kb/s","number"],["gop","GOP frames","number"],
+         ["video_bitrate_k","Video kb/s (average)","number"],["video_peak_k","Video peak kb/s (0 = constant rate)","number"],
+         ["audio_bitrate_k","AAC kb/s","number"],["gop","GOP frames","number"],
          ["extra_args","Extra ffmpeg args","wide"]],
   srt:  [["name","Name"],["id","ID (used by Companion URLs)"],
          ["mode","Mode","select:caller=Caller (Lynx-Edge dials out)|listener=Listener (viewer dials in)"],
@@ -490,7 +491,8 @@ const OUT_FIELDS = {
          ["video","Video","select:copy=Copy (as transmitted)|hevc_qsv=H.265 Quick Sync (Intel GPU)|h264_qsv=H.264 Quick Sync (Intel GPU)|libx264=H.264 software"],
          ["programme","Programme","prog"],
          ["scale","Output resolution (16:9, re-encode only)","select:source=Same as source|2160=2160p UHD|1080=1080p|720=720p"],
-         ["video_bitrate_k","Video kb/s (re-encode only)","number"],["gop","GOP frames","number"],
+         ["video_bitrate_k","Video kb/s (re-encode only)","number"],["video_peak_k","Video peak kb/s (0 = constant rate)","number"],
+         ["gop","GOP frames","number"],
          ["extra_args","Extra ffmpeg args","wide"]]
 };
 
@@ -565,7 +567,7 @@ function applyGrey(i) {
     // Copy takes every programme, or the one chosen with its own guide.
     prog.options[0].text = (copy || autoCopy) ? "All programmes (as transmitted)" : "Automatic (the first programme)";
   }
-  ["video_bitrate_k", "gop"].forEach(f => { const el = q(f); if (el) el.disabled = copy || autoCopy; });
+  ["video_bitrate_k", "video_peak_k", "gop"].forEach(f => { const el = q(f); if (el) el.disabled = copy || autoCopy; });
   const mode = q("mode"), host = q("host");
   const listen = mode && mode.value === "listener";
   if (host) host.disabled = listen;
@@ -597,7 +599,7 @@ function addOut(type) {
   const n = cfg.outputs.length + 1;
   cfg.outputs.push(type === "rtmp"
     ? {id: `rtmp${n}`, name: `RTMP ${n}`, enabled: false, type, url: "rtmp://", video: "h264_qsv", scale: "1080",
-       video_bitrate_k: 4000, audio_bitrate_k: 128, gop: 50, extra_args: ""}
+       video_bitrate_k: 4000, video_peak_k: 0, audio_bitrate_k: 128, gop: 50, extra_args: ""}
     : {id: `srt${n}`, name: `SRT ${n}`, enabled: false, type, host: "", port: 9000, latency_ms: 500,
        passphrase: "", streamid: "", mode: "caller", video: "copy", scale: "source", video_bitrate_k: 2000, gop: 50,
        extra_args: ""});
