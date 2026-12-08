@@ -24,7 +24,7 @@ Lynx-Tx --SRT--> TSDuck ingest --> fan-out --+--> ffmpeg  RTMP H.264 1080p --> B
 - **Caller or listener:** An SRT output either dials out to a server, or listens so a viewer (VLC, the Lynx Apple TV app) can dial in.
 - **Resolution:** 2160p, 1080p or 720p, down-scaling only.
 - **Programme choice:** Each re-encoding output (BATC, or an H.264/H.265 SRT feed) takes one programme. Config's **Programme** menu lists those in the stream by name (for example "1: GB3JT" and "2: GB3JT 4K"); Automatic takes the first. If the chosen programme leaves the stream (the carousel switched off), the output falls back to the first and says so in its log.
-- **Follows the source:** Lynx-Edge reads the stream's programme tables. When the transmitted format changes (AAC to AC-3, or a second programme appearing), the re-encoding outputs restart themselves to match; the copies just carry on.
+- **Follows the source:** Lynx-Edge reads the stream's programme tables. When the transmitted format changes (AAC to AC-3, or a second programme appearing), the re-encoding outputs, and copies of one programme, restart themselves to match; copies of the whole stream just carry on.
 - **Dashboard:** A live diagram of every port and leg, coloured by state, with codec, resolution, sound format, bitrate and speed for each.
 - **Data line:** Total in and out, measured live, against an optional uplink budget set in Config.
 - **Bitfocus Companion:** Start, stop and restart outputs from buttons.
