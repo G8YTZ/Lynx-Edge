@@ -16,7 +16,7 @@ Lynx-Tx --SRT--> TSDuck ingest --> fan-out --+--> ffmpeg  RTMP H.264 1080p --> B
 
 ## What it does
 
-- **Ingest:** Listens for the Lynx-Tx SRT tap (or calls it) and takes the stream in untouched, with TSDuck.
+- **Ingest:** Listens for the Lynx-Tx SRT tap (or calls it) and takes the stream in untouched, with TSDuck. One sender at a time: if it drops, the listener starts afresh, so its next call gets in about a second later.
 - **Independent outputs:** Every output runs in its own process. If BATC drops, nothing else notices, and each output retries on its own.
 - **RTMP outputs:** H.264 on Intel Quick Sync (decode, scale and encode all on the GPU), software x264, or H.265 copy for Enhanced RTMP. AAC stereo sound, mixed down from 5.1 when needed. Constant bit rate by default (the rate set is the rate sent); give a **peak** above it for variable rate, where the rate set is the average and no second goes over the peak. For BATC, about 1 Mb/s on average is kind to their bandwidth bill: 1080p at 1000 kb/s average with a 2000 kb/s peak, AAC 128 kb/s.
 - **SRT outputs:** Copy, bit for bit as transmitted: both programmes, 5.1 sound, the programme guide (EPG), the NIT and the time, sent by TSDuck. Or re-encode to H.265 or H.264 at a lower resolution and bitrate (one programme; sound passed through).
@@ -150,6 +150,8 @@ For an audience: one SRT port, as many viewers as your upload allows, and every 
 - **Viewer limit, all streams:** For every stream together. Every viewer is a full copy of the stream: 20 viewers at 2 Mb/s need 40 Mb/s of upload.
 - **Its viewer limit:** This box's own repeater, all its streams together.
 
+**Watching from the edge box's own network:** Many routers don't loop traffic back from their own public address, so viewers on the same network as the edge box can't reach the public name. Point the public name at the edge box's local address in the router's own DNS (on UniFi: Policy Engine, a DNS policy, Host (A) record), allow the viewing port (UDP 8890) from that network to the edge box, and check that rule sits **above** any block rule for that pair of networks. On the edge box's own firewall, 8890 should already be open to all.
+
 **Viewers** open:
 
 ```
@@ -186,13 +188,21 @@ It lives in `~/lynx-edge-gb3oo` and runs as the `lynx-edge-gb3oo` service, with 
 
 1. **On the distribution box:** Install another instance (above).
 2. **Router and firewall:** Forward its SRT input port (UDP) to the box, from the repeater's fixed address only, and allow the same on the box: `sudo ufw allow from ADDRESS to any port 9001 proto udp`.
-3. **At the repeater:** An SRT output from its Lynx-Edge (or Lynx-Tx) as **Caller** to the box's public name and that port, **Copy**, All programmes. Latency: four times the round trip, 200 ms on a UK fibre path.
+3. **At the repeater:** Lynx-Tx's own **SRT out** as caller to the box's public name and that port (best), or an SRT output from a **Linux** Lynx-Edge as **Caller**, **Copy**, All programmes. Not from a Windows Lynx-Edge: see [Sending SRT from Windows](#sending-srt-from-windows). Latency: four times the round trip, plus the time a burst takes under Lynx-Tx's rate cap: 400 ms with its default cap of 12 Mb/s. Set the same latency on this tab's input.
 4. **Its tab on the box:** Its BATC output, and its Public viewing outputs (above). Names by the convention: input `Lynx-Edge-GB3XX`, source label `Lynx-Tx GB3XX`, outputs `BATC GB3XX`, `GB3XX HD`, `GB3XX UHD`, `GB3XX`.
 5. **Public viewing:** Add `gb3xx, gb3xx-1, gb3xx-2` to the list, with a limit if wanted (`gb3xx:20`), and raise the overall limit to suit the box's upload.
 6. **Lynx on Enigma2:** The repeater needs an `"srt"` entry in Lynx's repeater list (G8YTZ/Lynx-Enigma2, `data/repeaters.json`) before boxes show it.
 7. **BATC:** Enable the box's BATC output only once the repeater's own has been switched off: BATC takes a stream key from one place at a time.
 
 **Passphrases:** From a Windows Lynx-Edge to a Linux one, SRT encryption currently fails ("aborted for security reasons") although both ends hold the same passphrase: leave it empty at both ends and rely on the port forward and firewall taking that one address only. Linux to Linux is fine.
+
+## Sending SRT from Windows
+
+**Don't send SRT to another edge server from a Windows Lynx-Edge.** The SRT library in TSDuck's Windows build (libsrt 1.5.7, TSDuck 3.45) drops the connection when fed a bursty stream such as the Lynx-Tx tap, though the network is clean. At GB3OO it caused hundreds of restarts a day; the sender quits cleanly within a second or two of each burst, and the far end refuses the redial while it still holds the old session. Linux's SRT carried the same stream to the same server without a single restart.
+
+- **Receiving on Windows is fine:** A Windows Lynx-Edge took GB3OO's tap for hours without an error.
+- **Send from Linux:** Lynx-Tx's own SRT out straight to the edge server (with its rate cap), or a Linux Lynx-Edge.
+- **Don't smooth it with TSDuck's regulate:** It re-times the stream from its clock references, and a variable-rate stream ends up sent too slowly: the sound warbles and breaks up.
 
 ## Updating
 
@@ -309,6 +319,7 @@ Watch each card's speed and bitrate as you add outputs. As a guide, an Intel N95
 - **No login on the web GUI:** Keep port 8081 on your LAN or VPN.
 - **Stream keys stay local:** They live in `lynx_edge_config.json`, which is never part of the repository.
 - **Speed:** Each card shows ffmpeg's speed. It settles at 1.00x on a live feed; anything that stays below 1.0x means that output can't keep up.
+- **Bursts and a slow upload:** The Lynx-Tx tap arrives in clumps about every half second. A site whose upload is slower than a clump (GB3OO's is about 49 Mb/s) clips the top off it: about 0.7% of packets resent, though nothing shows on screen. Lynx-Tx's **rate cap** on SRT out fixes it at the source.
 - **Copy outputs** with TSDuck (the usual) carry everything as transmitted, guide and time included. Only without TSDuck do they fall back to ffmpeg, which drops the guide and keeps one programme.
 
 ## Licence
