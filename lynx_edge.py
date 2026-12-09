@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.16.7"
+VERSION = "0.16.8"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -357,8 +357,13 @@ def output_cmd(oid: str) -> list:
         # gb3jt-1 and gb3jt-2 on the public viewing hub). 0: every programme.
         prog = int(o.get("programme", 0) or 0)
         zap = ["-P", "zap", str(prog), "--eit", "--ignore-absent"] if prog else []
+        # regulate: send at the stream's own rate (from its PCRs), not in the
+        # bursts it arrives in. Lynx-Tx's tap comes in ~120-packet bursts every
+        # 0.5 s; passed on as bursts, the Windows sender's SRT declared the link
+        # to Honywood lost within seconds, over and over (429 restarts, while
+        # the wire was clean). Regulated, it held (GB3OO, 9 Dec 2026).
         return ([tsp_bin(), "-I", "ip", str(fan_port(oid)), "--local-address", "127.0.0.1",
-                 "--buffer-size", "4000000"] + zap + TSP_RATE + ["-O", "srt"]
+                 "--buffer-size", "4000000"] + zap + ["-P", "regulate"] + TSP_RATE + ["-O", "srt"]
                 + tsp_srt_args("listener" if listen else "caller", "" if listen else o["host"],
                                o["port"], o.get("latency_ms", 500),
                                o.get("passphrase", ""), o.get("streamid", "")))
