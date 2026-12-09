@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.16.6"
+VERSION = "0.16.7"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -204,10 +204,18 @@ def tsp_bin():
 TSP_RATE = ["-P", "bitrate_monitor", "--periodic-bitrate", "1", "--time-interval", "1", "--min", "0"]
 
 
-def tsp_srt_args(mode, host, port, latency_ms, passphrase="", streamid="") -> list:
+def tsp_srt_args(mode, host, port, latency_ms, passphrase="", streamid="",
+                 multiple=True) -> list:
+    """multiple: a listener takes caller after caller in one tsp. Right for an
+    output that viewers dial into; not for the ingest. There, a session that
+    ended stayed counted for up to 40 s, so the sender's redials were refused
+    ("too many client connections already established") and GB3OO's feed to
+    Honywood clocked up 98 restarts (9 Dec 2026). Without it, the ingest's tsp
+    ends with the session and the supervisor brings back a clean listener in 1 s."""
     if mode == "listener":
-        a = ["--listener", f"{host}:{int(port)}" if host and host != "0.0.0.0" else str(int(port)),
-             "--multiple"]
+        a = ["--listener", f"{host}:{int(port)}" if host and host != "0.0.0.0" else str(int(port))]
+        if multiple:
+            a.append("--multiple")
     else:
         a = ["--caller", f"{host}:{int(port)}"]
     a += ["--latency", str(int(latency_ms))]
@@ -253,7 +261,8 @@ def ingest_cmd() -> list:
     if tsp:
         host = i.get("host") or ("0.0.0.0" if i["mode"] == "listener" else "")
         return ([tsp, "-I", "srt"] + tsp_srt_args(i["mode"], host, i["port"], i.get("latency_ms", 200),
-                                                   i.get("passphrase", ""), i.get("streamid", ""))
+                                                   i.get("passphrase", ""), i.get("streamid", ""),
+                                                   multiple=False)
                 + TSP_RATE + ["-O", "ip", f"127.0.0.1:{METER_PORT}"])
     host = i.get("host") or ("0.0.0.0" if i["mode"] == "listener" else "")
     url = srt_url(host, i["port"], i["mode"], i.get("latency_ms", 200),
