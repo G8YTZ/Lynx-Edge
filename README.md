@@ -35,7 +35,7 @@ Lynx-Tx --SRT--> TSDuck ingest --> fan-out --+--> ffmpeg  RTMP H.264 1080p --> B
 
 Lynx-Edge runs on **Debian 12 or 13**, on an Intel mini PC (a NUC, an N95 or N100 box, ideally with Quick Sync) or an ARM board (a ROCK 5C, a Pi). A server install with no desktop is ideal.
 
-> **Windows is deprecated.** Earlier versions also ran on Windows, but its SRT library drops bursty streams such as the Lynx-Tx tap (see [Why Windows is deprecated](#why-windows-is-deprecated)). Windows is no longer supported and will be removed; move a Windows box to Debian.
+> **Windows is deprecated.** Earlier versions also ran on Windows, but its SRT library drops bursty streams such as the Lynx-Tx tap (see [Why Windows is deprecated](#why-windows-is-deprecated)). The Windows version is now deprecated and will not be developed any further; move a Windows box to Debian.
 
 As your normal user (not root):
 
