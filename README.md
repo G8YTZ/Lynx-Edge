@@ -31,39 +31,13 @@ Lynx-Tx --SRT--> TSDuck ingest --> fan-out --+--> ffmpeg  RTMP H.264 1080p --> B
 - **SNMP monitoring:** A built-in, read-only SNMP agent for Home Assistant and the like, on the same MIB as Lynx-Tx.
 - **One-click updates:** The dashboard shows an Update button when a newer version is on GitHub.
 
-## Install on Windows
+## Install
 
-You need a 64-bit Windows PC, ideally with Intel Quick Sync (an N95 or N100 mini PC is ideal).
+Lynx-Edge runs on **Debian 12 or 13**, on an Intel mini PC (a NUC, an N95 or N100 box, ideally with Quick Sync) or an ARM board (a ROCK 5C, a Pi). A server install with no desktop is ideal.
 
-Open **PowerShell as Administrator** and run:
+> **Windows is deprecated.** Earlier versions also ran on Windows, but its SRT library drops bursty streams such as the Lynx-Tx tap (see [Why Windows is deprecated](#why-windows-is-deprecated)). Windows is no longer supported and will be removed; move a Windows box to Debian.
 
-```powershell
-irm https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/install.ps1 | iex
-```
-
-Or download the repository as a ZIP, unzip it and run:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\install.ps1
-```
-
-The installer:
-
-1. Copies Lynx-Edge to `C:\Lynx-Edge`.
-2. Finds Python 3.9 or later, or installs Python 3.12, then adds FastAPI and uvicorn.
-3. Finds an ffmpeg with SRT support, or downloads the gyan.dev full build to `C:\ffmpeg`.
-4. Finds TSDuck, or installs it (winget, or the latest Windows release from GitHub), for the as-transmitted copies.
-5. Installs NSSM and runs Lynx-Edge as the **Lynx-Edge** Windows service: starts at boot, restarts if it stops, logs to `C:\Lynx-Edge\service.log`.
-6. Opens the Windows Firewall for the web GUI (TCP 8081), the SRT tap (UDP 9000), SRT listener outputs (UDP 9100-9199) and SNMP (UDP 161) on private networks.
-7. Warns you if anything else is already using those ports.
-
-Run it again at any time to update. Your settings in `lynx_edge_config.json` are kept.
-
-Options: `-InstallDir`, `-GuiPort`, `-SrtPort`, and `-Uninstall` (removes the service and firewall rules, keeps your files).
-
-## Install on Linux
-
-For an Intel mini PC (a NUC, an N100 box) or an ARM board (a ROCK 5C, a Pi), on **Debian 12 or 13** or **Ubuntu**. A server install with no desktop is ideal. As your normal user (not root):
+As your normal user (not root):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/install.sh | bash
@@ -72,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/install.sh | b
 The installer:
 
 1. Installs Python with FastAPI and uvicorn (in a venv if the system's FastAPI is too old), ffmpeg with SRT, and TSDuck.
-2. On Intel, installs the VA-API driver, so the **Quick Sync** choices use the GPU exactly as on Windows (Linux reaches it through VA-API). On Debian the encoding driver is in **non-free**: if the installer says no encoder was found, add `non-free` to your apt sources and run it again. Copy outputs never need it.
+2. On Intel, installs the VA-API driver, so the **Quick Sync** choices use the GPU (through VA-API). On Debian the encoding driver is in **non-free**: if the installer says no encoder was found, add `non-free` to your apt sources and run it again. Copy outputs never need it.
 3. Copies Lynx-Edge to `~/lynx-edge` and keeps your settings when run again.
 4. Runs it as the **lynx-edge** systemd service: starts at boot, restarts if it stops (`journalctl -u lynx-edge` for its log). It may use UDP 161 for SNMP without running as root.
 5. Opens the ports in `ufw`, if it's on.
@@ -109,7 +83,7 @@ Anything that sends an **MPEG transport stream over SRT** will do. H.264 or H.26
 If the input stays on **WAITING**:
 
 - **Something else has the port.** VLC or another test listener on 9000 stops Lynx-Edge opening it; close it first.
-- **The firewall.** The Windows installer opens the SRT port for **Private and Domain** networks only, and a virtual machine's network often comes up as **Public**. Windows asks per program, so VLC can get through where Lynx-Edge can't. Set the network to Private (Settings, Network and internet, the adapter, Network profile type), or open the port for every profile in an administrator PowerShell: `New-NetFirewallRule -DisplayName "Lynx-Edge SRT in" -Direction Inbound -Protocol UDP -LocalPort 9000 -Action Allow`. On Linux: `sudo ufw allow 9000/udp` (or from the sender's address only).
+- **The firewall.** Open the SRT port: `sudo ufw allow 9000/udp` (or from the sender's address only).
 - **Passphrase or stream ID.** Both must match exactly at each end, or both be empty.
 - **The log.** The input card's **Log** button shows what TSDuck makes of each attempt: a refusal, a wrong passphrase, or nothing arriving at all.
 
@@ -188,27 +162,24 @@ It lives in `~/lynx-edge-gb3oo` and runs as the `lynx-edge-gb3oo` service, with 
 
 1. **On the distribution box:** Install another instance (above).
 2. **Router and firewall:** Forward its SRT input port (UDP) to the box, from the repeater's fixed address only, and allow the same on the box: `sudo ufw allow from ADDRESS to any port 9001 proto udp`.
-3. **At the repeater:** Lynx-Tx's own **SRT out** as caller to the box's public name and that port (best), or an SRT output from a **Linux** Lynx-Edge as **Caller**, **Copy**, All programmes. Not from a Windows Lynx-Edge: see [Sending SRT from Windows](#sending-srt-from-windows). Latency: four times the round trip, plus the time a burst takes under Lynx-Tx's rate cap: 400 ms with its default cap of 12 Mb/s. Set the same latency on this tab's input.
+3. **At the repeater:** Lynx-Tx's own **SRT out** as caller to the box's public name and that port (best), or an SRT output from a site Lynx-Edge as **Caller**, **Copy**, All programmes. Latency: four times the round trip, plus the time a burst takes under Lynx-Tx's rate cap: 400 ms with its default cap of 12 Mb/s. Set the same latency on this tab's input.
 4. **Its tab on the box:** Its BATC output, and its Public viewing outputs (above). Names by the convention: input `Lynx-Edge-GB3XX`, source label `Lynx-Tx GB3XX`, outputs `BATC GB3XX`, `GB3XX HD`, `GB3XX UHD`, `GB3XX`.
 5. **Public viewing:** Add `gb3xx, gb3xx-1, gb3xx-2` to the list, with a limit if wanted (`gb3xx:20`), and raise the overall limit to suit the box's upload.
 6. **Lynx on Enigma2:** The repeater needs an `"srt"` entry in Lynx's repeater list (G8YTZ/Lynx-Enigma2, `data/repeaters.json`) before boxes show it.
 7. **BATC:** Enable the box's BATC output only once the repeater's own has been switched off: BATC takes a stream key from one place at a time.
 
-**Passphrases:** From a Windows Lynx-Edge to a Linux one, SRT encryption currently fails ("aborted for security reasons") although both ends hold the same passphrase: leave it empty at both ends and rely on the port forward and firewall taking that one address only. Linux to Linux is fine.
-
-## Sending SRT from Windows
+## Why Windows is deprecated
 
 **Don't send SRT to another edge server from a Windows Lynx-Edge.** The SRT library in TSDuck's Windows build (libsrt 1.5.7, TSDuck 3.45) drops the connection when fed a bursty stream such as the Lynx-Tx tap, though the network is clean. At GB3OO it caused hundreds of restarts a day; the sender quits cleanly within a second or two of each burst, and the far end refuses the redial while it still holds the old session. Linux's SRT carried the same stream to the same server without a single restart.
 
-- **Receiving on Windows is fine:** A Windows Lynx-Edge took GB3OO's tap for hours without an error.
 - **Send from Linux:** Lynx-Tx's own SRT out straight to the edge server (with its rate cap), or a Linux Lynx-Edge.
 - **Don't smooth it with TSDuck's regulate:** It re-times the stream from its clock references, and a variable-rate stream ends up sent too slowly: the sound warbles and breaks up.
 
 ## Updating
 
-When a newer version is on GitHub, the dashboard shows an **Update** button. On a box with several Lynx-Edges (a tab per repeater), one click updates them all. Click it: Lynx-Edge downloads the new version, checks it, keeps a backup of the current files in `backup\`, swaps them in and restarts. Your settings are never touched. **Check for updates** at the bottom of the page asks GitHub straight away.
+When a newer version is on GitHub, the dashboard shows an **Update** button. On a box with several Lynx-Edges (a tab per repeater), one click updates them all. Click it: Lynx-Edge downloads the new version, checks it, keeps a backup of the current files in `backup/`, swaps them in and restarts. Your settings are never touched. **Check for updates** at the bottom of the page asks GitHub straight away.
 
-Running the installer again (`install.ps1` on Windows, `install.sh` on Linux) does the same, plus any Python, ffmpeg, TSDuck or firewall changes a new version needs.
+Running the installer (`install.sh`) again does the same, plus any Python, ffmpeg, TSDuck or firewall changes a new version needs.
 
 **Updating to 0.10 or later from the button:** The copies need TSDuck, which only the installer adds. Until you run it, Lynx-Edge carries on with ffmpeg (one programme, no EPG on the copies) and says so in yellow at the bottom of the page. Run the installer once, or install TSDuck from [tsduck.io](https://tsduck.io) and restart the service.
 
@@ -227,7 +198,7 @@ Generic HTTP module, POST requests:
 
 ## Monitoring (SNMP)
 
-Lynx-Edge has its own SNMP agent built in, so it needs nothing extra on Windows. It's read-only (SNMP v1 and v2c, Get, GetNext and GetBulk) and off until you switch it on: **Config, Monitoring (SNMP), On**, then **Save and apply**. The footer then shows `SNMP :161`, or the reason it couldn't start (usually another program, such as the Windows SNMP Service, already using UDP 161: stop that, or choose another port).
+Lynx-Edge has its own SNMP agent built in, so it needs nothing extra. It's read-only (SNMP v1 and v2c, Get, GetNext and GetBulk) and off until you switch it on: **Config, Monitoring (SNMP), On**, then **Save and apply**. The footer then shows `SNMP :161`, or the reason it couldn't start (usually another program, such as snmpd, already using UDP 161: stop that, or choose another port).
 
 The objects are `lynxEdge` in [`mibs/LYNX-MIB.txt`](mibs/LYNX-MIB.txt), the Lynx family's one MIB, at `.1.3.6.1.4.1.8072.9999.1.4`:
 
