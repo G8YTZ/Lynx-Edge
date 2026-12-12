@@ -22,10 +22,14 @@ IMPORTS
         FROM NET-SNMP-MIB;
 
 lynx MODULE-IDENTITY
-    LAST-UPDATED "202612070200Z"
+    LAST-UPDATED "202612121300Z"
     ORGANIZATION "Lynx DATV"
     CONTACT-INFO "Justin Cockett, G8YTZ"
     DESCRIPTION  "Status of the Lynx DATV transmitter, media player, edge box and receiver."
+    REVISION     "202612121300Z"
+    DESCRIPTION  "Lynx-Rx, the receiver (lynxRx): what is on screen, the
+                  station, the signal, the board's health and a table of
+                  Remote Rx."
     REVISION     "202612070200Z"
     DESCRIPTION  "Lynx-Edge, the whole box (13 to 15, 30, 31, 40 to 46, 50):
                   every feed on it, every output of each, and Public viewing
@@ -47,7 +51,7 @@ lynx MODULE-IDENTITY
     ::= { netSnmpExperimental 1 }
 
 lynxTx      OBJECT IDENTIFIER ::= { lynx 1 }
-lynxRx      OBJECT IDENTIFIER ::= { lynx 2 }     -- reserved for Lynx-Rx
+lynxRx      OBJECT IDENTIFIER ::= { lynx 2 }
 lynxDeck    OBJECT IDENTIFIER ::= { lynx 3 }
 lynxEdge    OBJECT IDENTIFIER ::= { lynx 4 }
 lynxConformance OBJECT IDENTIFIER ::= { lynx 9 }
@@ -1057,6 +1061,308 @@ lynxEdgeStreamSource OBJECT-TYPE
         "Where it comes from."
     ::= { lynxEdgeStreamEntry 7 }
 
+-- Lynx-Rx, the receiver (12 Dec 2026)
+
+lynxRxState OBJECT-TYPE
+    SYNTAX      INTEGER { receiving(1), searching(2), idle(3), tunerOffline(4), notAnswering(5) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "receiving: something is on screen (a station, a Remote Rx or a stream),
+        settled as the Video Switching card settles it. searching: tuned or
+        connecting, nothing yet. idle: nothing selected. tunerOffline: the
+        Picotuner is not answering. notAnswering: Lynx itself is not answering."
+    ::= { lynxRx 1 }
+
+lynxRxMode OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "What Lynx is doing: rf, stream, dvbt or idle."
+    ::= { lynxRx 2 }
+
+lynxRxSource OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "What is on screen: Rx 1, Rx 2, a Remote Rx's name or a stream's name."
+    ::= { lynxRx 3 }
+
+lynxRxCallsign OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The station on screen, from its transmission (empty if none)."
+    ::= { lynxRx 4 }
+
+lynxRxOperator OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The station's first name, from QRZ (empty if not known)."
+    ::= { lynxRx 5 }
+
+lynxRxLocator OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The station's square, from QRZ (empty if not known)."
+    ::= { lynxRx 6 }
+
+lynxRxFrequency OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kHz"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The on-air frequency of the receiver on screen."
+    ::= { lynxRx 7 }
+
+lynxRxSymbolRate OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kS/s"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Its symbol rate."
+    ::= { lynxRx 8 }
+
+lynxRxMer OBJECT-TYPE
+    SYNTAX      Integer32
+    UNITS       "hundredths of a dB"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Its MER."
+    ::= { lynxRx 9 }
+
+lynxRxMargin OBJECT-TYPE
+    SYNTAX      Integer32
+    UNITS       "hundredths of a dB"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Its margin over the MER the mode needs."
+    ::= { lynxRx 10 }
+
+lynxRxLevel OBJECT-TYPE
+    SYNTAX      Integer32
+    UNITS       "tenths of a dBm"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Its signal level (Picotuner firmware with a level table; 0 otherwise)."
+    ::= { lynxRx 11 }
+
+lynxRxModcod OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Its modulation and code rate, such as QPSK 2/3."
+    ::= { lynxRx 12 }
+
+lynxRxVideo OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The picture arriving, such as 1080p25 H265."
+    ::= { lynxRx 13 }
+
+lynxRxAudio OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The sound codec arriving."
+    ::= { lynxRx 14 }
+
+lynxRxTunerOnline OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The Picotuner is answering."
+    ::= { lynxRx 15 }
+
+lynxRxDiversity OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Diversity (two receivers combined) is on."
+    ::= { lynxRx 16 }
+
+lynxRxTriWatch OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Tri-Watch (up to three sources watched at once) is on."
+    ::= { lynxRx 17 }
+
+lynxRxPlayerRestarts OBJECT-TYPE
+    SYNTAX      Counter32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Times the player has been restarted since Lynx started."
+    ::= { lynxRx 18 }
+
+lynxRxCpuTemp OBJECT-TYPE
+    SYNTAX      Integer32
+    UNITS       "tenths of a degree C"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The board's processor temperature."
+    ::= { lynxRx 19 }
+
+lynxRxFanPercent OBJECT-TYPE
+    SYNTAX      Gauge32 (0..100)
+    UNITS       "percent"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The fan's speed, where the board has one under control (0 otherwise)."
+    ::= { lynxRx 20 }
+
+lynxRxUptime OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "seconds"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Time since Lynx started."
+    ::= { lynxRx 21 }
+
+lynxRxCpuLoad OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "percent"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The one-minute load average as a share of all the cores."
+    ::= { lynxRx 22 }
+
+lynxRxDiskFreeMB OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "MB"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Free space on the system drive."
+    ::= { lynxRx 23 }
+
+lynxRxVersion OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "The Lynx version (branch and commit)."
+    ::= { lynxRx 24 }
+
+lynxRxBatcOnline OBJECT-TYPE
+    SYNTAX      TruthValue
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "BATC's stream list is reachable."
+    ::= { lynxRx 25 }
+
+lynxRxRemotes OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Remote Rx configured and switched on."
+    ::= { lynxRx 26 }
+
+lynxRxRemotesDown OBJECT-TYPE
+    SYNTAX      Gauge32
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "Remote Rx switched on but not answering: the one to alarm on (0 is healthy)."
+    ::= { lynxRx 27 }
+
+lynxRxRemoteTable OBJECT-TYPE
+    SYNTAX      SEQUENCE OF LynxRxRemoteEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION
+        "One row per Remote Rx switched on, in the order the receiver lists
+        them."
+    ::= { lynxRx 30 }
+
+lynxRxRemoteEntry OBJECT-TYPE
+    SYNTAX      LynxRxRemoteEntry
+    MAX-ACCESS  not-accessible
+    STATUS      current
+    DESCRIPTION "A Remote Rx."
+    INDEX       { lynxRxRemIndex }
+    ::= { lynxRxRemoteTable 1 }
+
+LynxRxRemoteEntry ::= SEQUENCE {
+    lynxRxRemIndex     Integer32,
+    lynxRxRemName      DisplayString,
+    lynxRxRemState     INTEGER,
+    lynxRxRemCallsign  DisplayString,
+    lynxRxRemFrequency Gauge32,
+    lynxRxRemLocator   DisplayString
+}
+
+lynxRxRemIndex OBJECT-TYPE
+    SYNTAX      Integer32 (1..255)
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Its position in the receiver's list, from 1."
+    ::= { lynxRxRemoteEntry 1 }
+
+lynxRxRemName OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "Its name, as on the receiver page."
+    ::= { lynxRxRemoteEntry 2 }
+
+lynxRxRemState OBJECT-TYPE
+    SYNTAX      INTEGER { receiving(1), searching(2), notAnswering(3) }
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION
+        "receiving: locked to a station. searching: answering, nothing locked.
+        notAnswering: no heartbeat from it."
+    ::= { lynxRxRemoteEntry 3 }
+
+lynxRxRemCallsign OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The station it hears (empty if none)."
+    ::= { lynxRxRemoteEntry 4 }
+
+lynxRxRemFrequency OBJECT-TYPE
+    SYNTAX      Gauge32
+    UNITS       "kHz"
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The frequency it is tuned to."
+    ::= { lynxRxRemoteEntry 5 }
+
+lynxRxRemLocator OBJECT-TYPE
+    SYNTAX      DisplayString
+    MAX-ACCESS  read-only
+    STATUS      current
+    DESCRIPTION "The Remote Rx's own square."
+    ::= { lynxRxRemoteEntry 6 }
+
 lynxTxGroup OBJECT-GROUP
     OBJECTS { lynxTxState, lynxSdrReachable, lynxRefState, lynxMixerRunning,
               lynxHdmiSignal, lynxTxFrequency, lynxTxPower, lynxMode,
@@ -1127,5 +1433,20 @@ lynxEdgeCompliance MODULE-COMPLIANCE
     MODULE
         MANDATORY-GROUPS { lynxEdgeGroup }
     ::= { lynxConformance 6 }
+
+lynxRxGroup OBJECT-GROUP
+    OBJECTS { lynxRxState, lynxRxMode, lynxRxSource, lynxRxCallsign, lynxRxOperator, lynxRxLocator, lynxRxFrequency, lynxRxSymbolRate, lynxRxMer, lynxRxMargin, lynxRxLevel, lynxRxModcod, lynxRxVideo, lynxRxAudio, lynxRxTunerOnline, lynxRxDiversity, lynxRxTriWatch, lynxRxPlayerRestarts, lynxRxCpuTemp, lynxRxFanPercent, lynxRxUptime, lynxRxCpuLoad, lynxRxDiskFreeMB, lynxRxVersion, lynxRxBatcOnline, lynxRxRemotes, lynxRxRemotesDown,
+              lynxRxRemIndex, lynxRxRemName, lynxRxRemState, lynxRxRemCallsign,
+              lynxRxRemFrequency, lynxRxRemLocator }
+    STATUS      current
+    DESCRIPTION "Lynx-Rx status."
+    ::= { lynxConformance 7 }
+
+lynxRxCompliance MODULE-COMPLIANCE
+    STATUS      current
+    DESCRIPTION "A Lynx-Rx."
+    MODULE
+        MANDATORY-GROUPS { lynxRxGroup }
+    ::= { lynxConformance 8 }
 
 END
