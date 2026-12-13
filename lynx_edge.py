@@ -533,6 +533,12 @@ class Supervised:
                 # second waiting is a second of dead picture downstream. Only
                 # one that fails at once backs off, to 10 s at most.
                 backoff = 1 if ran > 5 else min(max(backoff, 1) * 2, 10)
+                # A server refusing the connection outright (BATC's RTMP,
+                # 13 Dec 2026: 450 tries a few seconds apart) is not
+                # helped by asking again at once, and hammering it can get
+                # the address blocked: back off to two minutes.
+                if ran <= 5 and any("Connection refused" in x for x in list(self.log)[-6:]):
+                    backoff = min(max(backoff, 15) * 2, 120)
                 self.add_log(f"exited (code {rc}), retry in {backoff} s")
             self._sleep(backoff)
 
