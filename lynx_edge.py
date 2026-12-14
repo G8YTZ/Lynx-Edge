@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.16.10"
+VERSION = "0.16.11"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -537,7 +537,12 @@ class Supervised:
                 # 13 Dec 2026: 450 tries a few seconds apart) is not
                 # helped by asking again at once, and hammering it can get
                 # the address blocked: back off to two minutes.
-                if ran <= 5 and any("Connection refused" in x for x in list(self.log)[-6:]):
+                # "Already publishing": the server still holds a session on
+                # that stream key (a stale one, or another sender using it,
+                # GB3JT on BATC, 14 Dec 2026). Asking every second won't free
+                # it either.
+                if ran <= 5 and any(("Connection refused" in x or "Already publishing" in x)
+                                    for x in list(self.log)[-8:]):
                     backoff = min(max(backoff, 15) * 2, 120)
                 self.add_log(f"exited (code {rc}), retry in {backoff} s")
             self._sleep(backoff)
