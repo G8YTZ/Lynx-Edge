@@ -1,8 +1,8 @@
 # Lovelace view: Lynx-Edge Honywood (the whole page)
 # Dashboard, three dots, Edit dashboard, add a view, then the view's three
 # dots, Edit in YAML, and paste all of this in place of what is there.
-# Core cards only; needs packages/lynx_edge_box_package.yaml, and the diagram
-# the pictures in flow/ saved in config/www/lynx/flow/.
+# Core cards only; needs packages/lynx_edge_box_package.yaml, and for the
+# diagram a Generic Camera on the box's /diagram.svg (see the card).
 
 title: Honywood Edge
 path: honywood-edge
@@ -17,182 +17,23 @@ sections:
       - type: heading
         heading: How it links together
         icon: mdi:sitemap-outline
-      - type: picture-elements
-        image: /local/lynx/flow/base.svg
+      # Drawn live by Lynx-Edge itself (0.17.0 on), every feed on the box
+      # included, so a new repeater appears with no change here. Needs a
+      # Generic Camera: Settings, Devices and services, Add integration,
+      # Generic Camera, Still image URL http://192.168.70.70:8081/diagram.svg
+      # (CHANGE-ME: your box), no stream URL. Rename its entity to
+      # camera.lynx_edge_diagram if it is called something else.
+      - type: picture-entity
+        entity: camera.lynx_edge_diagram
+        camera_view: auto
+        show_name: false
+        show_state: false
+        tap_action:
+          action: none
+        hold_action:
+          action: none
         grid_options:
           columns: full
-        elements:
-          - type: image
-            entity: sensor.diagram_gb3oo_link
-            image: /local/lynx/flow/link_gb3oo_grey.svg
-            state_image:
-              green: /local/lynx/flow/link_gb3oo_green.svg
-              amber: /local/lynx/flow/link_gb3oo_amber.svg
-              red: /local/lynx/flow/link_gb3oo_red.svg
-              grey: /local/lynx/flow/link_gb3oo_grey.svg
-            tap_action:
-              action: none
-            hold_action:
-              action: none
-            style:
-              left: 50%
-              top: 50%
-              width: 100%
-          - type: image
-            entity: sensor.diagram_gb3jt_link
-            image: /local/lynx/flow/link_gb3jt_grey.svg
-            state_image:
-              green: /local/lynx/flow/link_gb3jt_green.svg
-              amber: /local/lynx/flow/link_gb3jt_amber.svg
-              red: /local/lynx/flow/link_gb3jt_red.svg
-              grey: /local/lynx/flow/link_gb3jt_grey.svg
-            tap_action:
-              action: none
-            hold_action:
-              action: none
-            style:
-              left: 50%
-              top: 50%
-              width: 100%
-          - type: image
-            entity: sensor.diagram_batc_link
-            image: /local/lynx/flow/link_batc_grey.svg
-            state_image:
-              green: /local/lynx/flow/link_batc_green.svg
-              amber: /local/lynx/flow/link_batc_amber.svg
-              red: /local/lynx/flow/link_batc_red.svg
-              grey: /local/lynx/flow/link_batc_grey.svg
-            tap_action:
-              action: none
-            hold_action:
-              action: none
-            style:
-              left: 50%
-              top: 50%
-              width: 100%
-          - type: image
-            entity: sensor.diagram_viewing_link
-            image: /local/lynx/flow/link_viewing_grey.svg
-            state_image:
-              green: /local/lynx/flow/link_viewing_green.svg
-              amber: /local/lynx/flow/link_viewing_amber.svg
-              red: /local/lynx/flow/link_viewing_red.svg
-              grey: /local/lynx/flow/link_viewing_grey.svg
-            tap_action:
-              action: none
-            hold_action:
-              action: none
-            style:
-              left: 50%
-              top: 50%
-              width: 100%
-          - type: image
-            entity: sensor.diagram_honywood
-            image: /local/lynx/flow/box_grey.svg
-            state_image:
-              green: /local/lynx/flow/box_green.svg
-              amber: /local/lynx/flow/box_amber.svg
-              red: /local/lynx/flow/box_red.svg
-              grey: /local/lynx/flow/box_grey.svg
-            tap_action:
-              action: none
-            hold_action:
-              action: none
-            style:
-              left: 50%
-              top: 50%
-              width: 100%
-          - type: state-label
-            entity: sensor.gb3oo_feed
-            prefix: "Feed "
-            style:
-              left: 15%
-              top: 30.7%
-              color: "#ffffff"
-              font-size: 15px
-              font-weight: 600
-              white-space: nowrap
-          - type: state-label
-            entity: sensor.gb3oo_feed_input_rate
-            prefix: ""
-            style:
-              left: 33.3%
-              top: 19.6%
-              color: "#ffd200"
-              font-size: 14px
-              font-weight: 600
-              white-space: nowrap
-          - type: state-label
-            entity: sensor.gb3jt_feed
-            prefix: "Feed "
-            style:
-              left: 15%
-              top: 86.2%
-              color: "#ffffff"
-              font-size: 15px
-              font-weight: 600
-              white-space: nowrap
-          - type: state-label
-            entity: sensor.gb3jt_feed_input_rate
-            prefix: ""
-            style:
-              left: 33.3%
-              top: 88.4%
-              color: "#ffd200"
-              font-size: 14px
-              font-weight: 600
-              white-space: nowrap
-          - type: state-label
-            entity: sensor.honywood_edge_health
-            prefix: ""
-            style:
-              left: 50.8%
-              top: 58.2%
-              color: "#ffffff"
-              font-size: 16px
-              font-weight: 700
-              white-space: nowrap
-          - type: state-label
-            entity: sensor.gb3oo_batc_rate
-            prefix: "GB3OO "
-            style:
-              left: 85.8%
-              top: 28.4%
-              color: "#ffd200"
-              font-size: 14px
-              font-weight: 600
-              white-space: nowrap
-          - type: state-label
-            entity: sensor.gb3jt_batc_rate
-            prefix: "GB3JT "
-            style:
-              left: 85.8%
-              top: 32.9%
-              color: "#ffd200"
-              font-size: 14px
-              font-weight: 600
-              white-space: nowrap
-          - type: state-label
-            entity: sensor.public_viewing_viewers
-            prefix: ""
-            style:
-              left: 85.8%
-              top: 84.9%
-              color: "#ffffff"
-              font-size: 16px
-              font-weight: 700
-              white-space: nowrap
-          - type: state-label
-            entity: sensor.public_viewing_output_rate
-            prefix: ""
-            style:
-              left: 68.3%
-              top: 88.4%
-              color: "#ffd200"
-              font-size: 14px
-              font-weight: 600
-              white-space: nowrap
-
   - type: grid
     cards:
       - type: heading

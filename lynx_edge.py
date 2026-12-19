@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.16.11"
+VERSION = "0.17.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1706,6 +1706,144 @@ async def proxy(folder: str, path: str, request: Request):
     import asyncio
     status, content, ctype = await asyncio.get_running_loop().run_in_executor(None, fetch)
     return Response(content=content, status_code=status, media_type=ctype,
+                    headers={"Cache-Control": "no-store"})
+
+
+# ------------------------------------------------------------ live diagram
+# The box drawn as it is, every feed on it included: a new repeater's tab
+# appears on the diagram with no change in Home Assistant (G8YTZ, 19 Dec
+# 2026, when GB3UV joined Honywood). Home Assistant shows it through a
+# Generic Camera on /diagram.svg. Colours as before: green all well, amber a
+# problem that leaves the rest working, red that part down, grey no reply or
+# not in use.
+
+COL = {"green": "#43a047", "amber": "#ffa000", "red": "#e53935", "grey": "#5a5a62"}
+
+
+def _x(t) -> str:
+    return (str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace('"', "&quot;"))
+
+
+def _rate(mbps: float) -> str:
+    return f"{mbps:.2f} Mb/s" if mbps < 10 else f"{mbps:.1f} Mb/s"
+
+
+def _mix(states: list) -> str:
+    """One colour for several parts: all live green, some amber, none red."""
+    if not states:
+        return "grey"
+    live = sum(1 for x in states if x == "live")
+    return "green" if live == len(states) else "amber" if live else "red"
+
+
+def diagram_svg() -> str:
+    feeds = box_feeds() or [({"label": cfg.get("edge_label", "Lynx-Edge"), "port": cfg.get("http_port", 8081)},
+                             api_status())]
+    rows, batc, pv = [], [], None
+    for inst, st in feeds:
+        if not st:
+            rows.append({"label": inst["label"], "sub": "not answering", "colour": "grey",
+                         "line": "no reply", "rate": ""})
+            continue
+        inp = st["input"]
+        state = inp.get("state", "stopped")
+        colour = {"live": "green", "waiting": "amber", "retrying": "amber"}.get(state, "red")
+        mbps = st["data"]["in_mbps"]
+        rows.append({"label": inst["label"], "sub": inp.get("source_label", ""), "colour": colour,
+                     "line": "Feed " + {"live": "live", "waiting": "waiting", "retrying": "retrying"}
+                     .get(state, "stopped"), "rate": _rate(mbps) if state == "live" else ""})
+        for o in st["outputs"]:
+            if o["type"] == "rtmp" and o["enabled"]:
+                batc.append((inst["label"], o["state"],
+                             kbps_of(o["bitrate"]) / 1000 if o["state"] == "live" else 0.0))
+        h = st.get("hub") or {}
+        if h.get("enabled") and pv is None:
+            pv = h
+    n = len(rows)
+    fh, gap = 110, 26                                  # feed box height, gap
+    left_h = n * fh + (n - 1) * gap
+    bh = 96 + 22 * max(1, len(batc))                   # BATC box grows a line per feed
+    ph = 140
+    right_h = bh + 60 + ph
+    H = max(450, max(left_h, right_h) + 80)
+    top_l = (H - left_h) // 2
+    ch = max(160, min(H - 80, 60 + 22 * n))            # the box in the middle
+    cy0 = (H - ch) // 2
+    top_r = (H - right_h) // 2
+    by0, py0 = top_r, top_r + bh + 60
+
+    down = sum(1 for r in rows if r["colour"] != "green")
+    outs_down = sum(1 for _, s, _ in batc if s != "live")
+    box = "red" if down >= n else "amber" if down or outs_down or (pv and pv.get("state") != "live") else "green"
+    bcol = _mix([s for _, s, _ in batc])
+    pcol = "grey" if not pv else {"live": "green", "waiting": "amber", "retrying": "amber"}.get(pv.get("state"), "red")
+
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 {H}" width="1200" height="{H}" '
+         'font-family="Helvetica, Arial, sans-serif">',
+         '<rect width="1200" height="100%" fill="#111114"/>',
+         "<defs>" + "".join(
+             f'<marker id="m{k}" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" '
+             f'markerWidth="16" markerHeight="16" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" '
+             f'fill="{c}"/></marker>' for k, c in COL.items()) + "</defs>"]
+
+    def link(x1, y1, x2, y2, colour, label="", at_end=False):
+        mx = (x1 + x2) // 2
+        o.append(f'<path d="M{x1},{y1} C{mx},{y1} {mx},{y2} {x2 - 4},{y2}" stroke="{COL[colour]}" '
+                 f'stroke-width="4" fill="none" marker-end="url(#m{colour})"/>')
+        if label:                  # on the flat part at one end, clear of the curve
+            x, y, anchor = (x2 - 14, y2 - 12, "end") if at_end else (x1 + 10, y1 - 10, "start")
+            o.append(f'<text x="{x}" y="{y}" font-size="15" fill="#ffd200" '
+                     f'font-weight="600" text-anchor="{anchor}">{_x(label)}</text>')
+
+    def card(x, y, w, h, title, lines, colour=None):
+        o.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="16" fill="#1c1c1f" '
+                 f'stroke="{COL[colour] if colour else "#3a3a40"}" stroke-width="{3 if colour else 2}"/>')
+        o.append(f'<text x="{x + w // 2}" y="{y + 40}" font-size="26" font-weight="700" fill="#ffffff" '
+                 f'text-anchor="middle">{_x(title)}</text>')
+        for k, (t, c, wt) in enumerate(lines):
+            o.append(f'<text x="{x + w // 2}" y="{y + 66 + 22 * k}" font-size="16" fill="{c}" '
+                     f'font-weight="{wt}" text-anchor="middle">{_x(t)}</text>')
+
+    # The feeds on the left, each with its link into the box
+    for k, r in enumerate(rows):
+        y = top_l + k * (fh + gap)
+        card(40, y, 280, fh, r["label"], [(r["sub"], "#9a9aa6", 400),
+                                           (r["line"], COL[r["colour"]] if r["colour"] != "grey" else "#9a9aa6", 600)])
+        ye = cy0 + ch * (k + 1) // (n + 1)
+        link(320, y + fh // 2, 480, ye, r["colour"], r["rate"])
+    # The box itself
+    card(480, cy0, 260, ch, cfg.get("box_label") or socket.gethostname().replace("lynx-edge-", "").title(),
+         [("Lynx-Edge distribution box", "#9a9aa6", 400),
+          (f"{n - down} of {n} feeds live" + (f", {outs_down} output{'s' if outs_down != 1 else ''} down"
+                                             if outs_down else ""), COL[box] if box != "green" else "#ffffff", 600)],
+         box)
+    # BATC and Public viewing on the right
+    blines = [("batc.org.uk/live", "#9a9aa6", 400)]
+    blines += [(f"{lab} {_rate(m)}" if s == "live" else f"{lab} {s}", "#ffffff" if s == "live" else COL["amber"], 600)
+               for lab, s, m in batc] or [("not in use", "#9a9aa6", 400)]
+    card(900, by0, 260, bh, "BATC", blines)
+    link(740, cy0 + ch // 3, 900, by0 + bh // 2, bcol, "RTMP", True)
+    if pv:
+        live = [x["name"] for x in pv.get("streams", []) if x.get("on_air")]
+        plines = [(pv.get("host") or "", "#9a9aa6", 400),
+                  (f"{pv.get('viewers', 0)} viewer{'s' if pv.get('viewers', 0) != 1 else ''}"
+                   + (f" of {pv['max_viewers']}" if pv.get("max_viewers") else ""), "#ffffff", 600),
+                  (f"{len(live)} of {len(pv.get('streams', []))} streams on air", "#9a9aa6", 400)]
+        plabel = f"SRT :{pv.get('port', 8890)}" + (f"  {_rate(pv['out_mbps'])}" if pv.get("out_mbps") else "")
+    else:
+        plines, plabel = [("not in use", "#9a9aa6", 400)], "SRT"
+    card(900, py0, 260, ph, "Public viewing", plines)
+    link(740, cy0 + 2 * ch // 3, 900, py0 + ph // 2, pcol, plabel, True)
+    o.append(f'<text x="1190" y="{H - 10}" font-size="12" fill="#5a5a62" text-anchor="end">'
+             f'{time.strftime("%H:%M:%S")}  Lynx-Edge {VERSION}</text>')
+    o.append("</svg>")
+    return "\n".join(o)
+
+
+@app.get("/diagram.svg")
+def diagram():
+    return Response(content=diagram_svg(), media_type="image/svg+xml",
                     headers={"Cache-Control": "no-store"})
 
 
