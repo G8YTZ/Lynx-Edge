@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.17.0"
+VERSION = "0.17.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1791,8 +1791,11 @@ def diagram_svg() -> str:
         mx = (x1 + x2) // 2
         o.append(f'<path d="M{x1},{y1} C{mx},{y1} {mx},{y2} {x2 - 4},{y2}" stroke="{COL[colour]}" '
                  f'stroke-width="4" fill="none" marker-end="url(#m{colour})"/>')
-        if label:                  # on the flat part at one end, clear of the curve
-            x, y, anchor = (x2 - 14, y2 - 12, "end") if at_end else (x1 + 10, y1 - 10, "start")
+        if label:                  # on the flat part at one end, on the side away from the curve
+            if at_end:
+                x, y, anchor = x2 - 14, (y2 + 24 if y1 < y2 else y2 - 12), "end"
+            else:
+                x, y, anchor = x1 + 10, (y1 + 24 if y2 < y1 else y1 - 10), "start"
             o.append(f'<text x="{x}" y="{y}" font-size="15" fill="#ffd200" '
                      f'font-weight="600" text-anchor="{anchor}">{_x(label)}</text>')
 
