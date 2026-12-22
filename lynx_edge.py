@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.25.0"
+VERSION = "0.26.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1178,7 +1178,7 @@ class Hub(Supervised):
 # the hub from its control port. Versions are the time a change was saved,
 # so the newest change wins whichever side made it.
 RX_CFG_MAGIC, RX_UPD_MAGIC = "LYNXCFG1", "LYNXUPD1"
-RX_MANAGE_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency", "wifi", "wifi_use", "wifi_pref")
+RX_MANAGE_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency", "wifi", "wifi_use", "wifi_pref", "wifi_remove")
 _rx_sent = {}            # name -> when settings were last sent
 _rx_update = {}          # name -> {"v", "ref", "until", "from_ver", "result"}
 
@@ -1204,6 +1204,10 @@ def rx_settings_body(rx: dict) -> dict:
         body["hub_control_port"] = int(h["control_port"])
     if hub_addresses(h):
         body["hub_hosts"] = hub_addresses(h)
+    if isinstance(m.get("wifi_remove"), list) and rx.get("hub_key"):
+        # Networks set up on the receiver itself, to be taken off it (the
+        # receiver refuses if that would leave none proven for an hour).
+        body["wifi_remove"] = [str(x)[:32] for x in m["wifi_remove"][:8]]
     if isinstance(m.get("wifi_pref"), str) and rx.get("hub_key"):
         body["wifi_pref"] = m["wifi_pref"][:32]      # "" for none
     if isinstance(m.get("wifi_use"), dict) and rx.get("hub_key"):
@@ -1224,9 +1228,17 @@ def rx_wifi_view(line: str):
             k, _, v = t.rpartition(":")
             if k and v.lstrip("-").isdigit():
                 seen[un(k)] = int(v)
+    proven = {}
+    if len(f) > 6 and f[6] != "-":
+        for t in f[6].split(","):
+            k, _, v = t.rpartition(":")
+            if k and v.isdigit():
+                proven[un(k)] = int(v)
     return {"v": int(f[1]) if f[1].isdigit() else None, "now": un(f[2]),
             "have": [un(t) for t in f[3].split(",")] if f[3] != "-" else [],
-            "pref": un(f[4]) if len(f) > 4 else None, "seen": seen if len(f) > 5 else None}
+            "pref": un(f[4]) if len(f) > 4 else None, "seen": seen if len(f) > 5 else None,
+            "proven": proven if len(f) > 6 else None,
+            "kept": [un(t) for t in f[7].split(",")] if len(f) > 7 and f[7] != "-" else []}
 
 
 def _wifi_seal(key: str, psk: str) -> dict:

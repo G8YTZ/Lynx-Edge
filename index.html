@@ -59,7 +59,8 @@
   input, select { width: 100%; margin-top: 4px; background: #0f0f12; color: var(--text); border: 1px solid #34343d; border-radius: 8px; padding: 8px 10px; font: inherit; }
   input::placeholder { color: #55555f; font-style: italic; }
   input:focus, select:focus { outline: none; border-color: var(--red); }
-  input:disabled, select:disabled { opacity: .35; }
+  input:disabled, select:disabled, button:disabled { opacity: .35; }
+  button:disabled { cursor: not-allowed; }
   .wide { grid-column: 1 / -1; }
   .outhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
   .outhead h3 { margin: 0; font-size: 16px; }
@@ -785,6 +786,8 @@ function addWifi(i) {
 function delWifi(i, j, saved) {
   collect();
   const w = cfg.hub.receivers[i].manage.wifi[j];
+  const blk = saved && removeBlock(cfg.hub.receivers[i], w.ssid);
+  if (blk) { setMsg(`Can't remove ${w.ssid}: ${blk}`, "err"); return; }
   if (saved && !confirm(`Take ${w.ssid} off ${cfg.hub.receivers[i].name}? It is sent to the receiver at once.`)) return;
   cfg.hub.receivers[i].manage.wifi.splice(j, 1);
   if (saved) saveCfg(); else drawRxCfg();
@@ -815,7 +818,24 @@ function wifiState(r, w) {
 function wifiWords(wf, ssid, known) {
   const now = wf.now === ssid, sig = wf.seen ? wf.seen[ssid] : undefined;
   const range = wf.seen == null ? "" : sig == null ? " · not in range" : ` · in range, ${sig} dBm`;
-  return (now ? "✓ in use now" : known === "sending…" ? known : "✓ " + known) + range;
+  const p = wf.proven ? wf.proven[ssid] : undefined;
+  const proven = wf.proven == null ? "" : p ? ` · reached the hub ${fmtDur(p)} unbroken` : " · not proven yet";
+  return (now ? "✓ in use now" : known === "sending…" ? known : "✓ " + known) + range + proven;
+}
+function fmtDur(s) { return s >= 86400 ? `${Math.floor(s / 86400)} d` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} m` : `${Math.floor(s / 60)} min`; }
+// Justin's rule: a network can only go if what's left includes one that has
+// reached the hub for an hour without a break. The receiver checks it too.
+const PROVEN_S = 3600;
+function removeBlock(r, ssid) {
+  const h = rxLive[r.name];
+  if (!h || !h.wifi) return "the receiver isn't reporting its Wi-Fi";
+  if (!h.wifi.have.includes(ssid)) return "";          // not on the receiver: nothing to strand
+  if (h.wifi.proven == null) return "update the receiver first: it doesn't yet say which networks are proven";
+  const left = h.wifi.have.filter(n => n !== ssid);
+  if (left.some(n => (h.wifi.proven[n] || 0) >= PROVEN_S)) return "";
+  const best = left.map(n => [n, h.wifi.proven[n] || 0]).sort((a, b) => b[1] - a[1])[0];
+  return "needs another network that has reached the hub for an hour without a break" +
+    (best ? `; best so far ${best[0]}, ${fmtDur(best[1])}` : "");
 }
 function prefBox(i, ssid) {
   const m = cfg.hub.receivers[i].manage || {};
@@ -834,10 +854,27 @@ function wifiOther(r, i) {
   if (!h || !h.wifi) return "";
   return h.wifi.have.filter(n => !mine.includes(n)).map(n => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
     <input readonly value="${esc(n)}" style="flex:1"><span class="hint" style="white-space:nowrap">${wifiWords(h.wifi, n, "on the receiver")} · set up on the receiver itself</span>${prefBox(i, n)}
-    ${h.wifi.now === n ? "" : `<button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Use now</button>`}</div>`).join("");
+    ${h.wifi.now === n ? "" : `<button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Use now</button>`}
+    ${(r.manage.wifi_remove || []).includes(n)
+      ? `<span class="hint">${h.wifi.kept.includes(n) ? "the receiver kept it: none other proven for an hour" : "being removed…"}</span>`
+      : `<button class="b" ${removeBlock(r, n) ? "disabled" : ""} title="${esc(removeBlock(r, n))}" onclick="delOther(${i},'${esc(n).replace(/'/g, "\\'")}')">Remove</button>`}</div>
+    ${removeBlock(r, n) ? `<div class="hint" style="margin:-2px 0 4px">Remove ${esc(n)}: ${esc(removeBlock(r, n))}</div>` : ""}`).join("");
+}
+function delOther(i, ssid) {
+  const r = cfg.hub.receivers[i];
+  if (!confirm(`Take ${ssid} off ${r.name}? It was set up on the receiver itself. The receiver refuses if no other network has reached the hub for an hour.`)) return;
+  collect();
+  r.manage.wifi_remove = [...new Set([...(r.manage.wifi_remove || []), ssid])];
+  saveCfg();
 }
 function drawWifiStates() {
   if (!cfg || !cfg.hub) return;
+  cfg.hub.receivers.forEach((r, i) => ((r.manage && r.manage.wifi) || []).forEach((w, j) => {
+    const b = document.getElementById(`wifidel-${i}-${j}`), why = document.getElementById(`wifiwhy-${i}-${j}`);
+    const blk = removeBlock(r, w.ssid);
+    if (b) { b.disabled = !!blk; b.title = blk; }
+    if (why) why.textContent = blk ? `Remove ${w.ssid}: ${blk}` : "";
+  }));
   cfg.hub.receivers.forEach((r, i) => {
     const o = document.getElementById(`wifiother-${i}`), h = wifiOther(r, i);
     if (o && o.dataset.h !== h) { o.innerHTML = h; o.dataset.h = h; }
@@ -854,10 +891,11 @@ function wifiRows(r, i) {
       <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)">
       <input data-w="${i}:${j}:psk" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
       ${w._new ? `<button class="b go" onclick="applyWifi(${i},${j})">Apply</button><button class="b" onclick="delWifi(${i},${j})">Cancel</button>`
-        : `<span class="hint" id="wifist-${i}-${j}" style="white-space:nowrap">${wifiState(r, w)}</span>${prefBox(i, w.ssid)}<button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" onclick="delWifi(${i},${j},true)">Remove</button>`}</div>`).join("")}
+        : `<span class="hint" id="wifist-${i}-${j}" style="white-space:nowrap">${wifiState(r, w)}</span>${prefBox(i, w.ssid)}<button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" id="wifidel-${i}-${j}" onclick="delWifi(${i},${j},true)">Remove</button>`}</div>
+      <div class="hint" id="wifiwhy-${i}-${j}" style="margin:-2px 0 4px"></div>`).join("")}
     <div id="wifiother-${i}">${wifiOther(r, i)}</div>
     <button class="b" onclick="addWifi(${i})">+ Wi-Fi network</button>
-    <div class="hint">The receiver keeps the network it was set up on as well, and joins whichever known one is in range. If it can't reach this hub for 3 minutes, it tries the next one in range, the last that worked first, so a wrong entry can't strand it. Needs Raspberry Pi OS Bookworm or later.</div></div>`;
+    <div class="hint">The receiver keeps the network it was set up on as well, and joins whichever known one is in range. If the network it's on loses the internet for 3 minutes, it tries the next one in range, the last that worked first, so a wrong entry can't strand it; a hub that's only restarting doesn't move it. A network can only be removed while another has reached the hub for an hour without a break. Needs Raspberry Pi OS Bookworm or later.</div></div>`;
 }
 function addRx() {
   collect();

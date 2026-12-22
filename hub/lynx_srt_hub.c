@@ -77,7 +77,7 @@
 #define MAX_SUBS  4                    /* managing Lynx receivers per remote receiver */
 #define SUB_TTL   30                   /* seconds a subscription lasts unless renewed */
 #define LINE_LEN  96
-#define WIFI_LEN  512
+#define WIFI_LEN  1024
 #define PAYLOAD   1316                 /* 7 TS packets, the SRT live default */
 #define NAME_LEN  33
 
