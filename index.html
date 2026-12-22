@@ -97,6 +97,7 @@
 
 <main>
   <section id="dash" class="tab on">
+    <div class="panel" id="joinPanel" style="display:none"></div>
     <div class="panel"><h2>Signal flow</h2><div id="diagram"></div></div>
     <div class="panel" id="dataPanel"><h2>Data</h2><div id="data"></div></div>
     <div class="panel" id="pvPanel" style="display:none"></div>
@@ -160,7 +161,8 @@
           <div><label>Control port (UDP, 0 = off)<input data-k="hub.control_port" type="number" min="0" max="65535"></label></div>
           <div class="wide hint" style="align-self:end">Every receiver calls the receivers' port by its name, with its own passphrase. The control port carries their heartbeat and settings, so they can be managed from here or from a Lynx. Forward both.</div></div>
         <div id="rxCfg"></div>
-        <p class="hint">A remote receiver calls this box from anywhere, by its name and with its own passphrase: nothing needs opening where it lives. Viewers then watch it on the viewing port as <code>read:NAME</code>, and nothing else can send to that stream. <b>Manage it from here</b> gives it a hub key: put the receiver's settings block in its conf once, and from then on its frequency, name and updates are set from this page.</p>
+        <p class="hint">A remote receiver calls this box from anywhere, by its name and with its own passphrase: nothing needs opening where it lives. Viewers then watch it on the viewing port as <code>read:NAME</code>, and nothing else can send to that stream. To add one, run this on the receiver (a Raspberry Pi with a Minitiouner, logged in as its normal user): it shows a code, and the receiver appears at the top of the dashboard asking to join with the same code. Approve it there, and from then on its frequency, name and updates are set from this page.</p>
+        <div class="url"><input readonly id="joinCmd" onclick="this.select()"><button class="b" onclick="copyUrl(this)">Copy</button></div>
       </div>
       <p class="hint">Many viewers on one port, every packet untouched: both programmes, the programme guide and the time reach every viewer exactly as transmitted. Viewers open <code>srt://NAME:PORT?streamid=read:STREAM</code>; a player that can't send a stream ID (VLC) gets this box's stream. Another repeater sends its stream in as a caller with stream ID <code>publish:STREAM</code>, from the allowed networks only. Forward only the SRT port on the router. Linux only for now.</p>
     </div>
@@ -397,6 +399,54 @@ function drawHub(pv) {
   const scroll = keepLog ? keepLog.scrollTop : 0;
   if (h !== pvShown) { el.innerHTML = h; pvShown = h; const l = document.getElementById("log-hub"); if (l) l.scrollTop = scroll; }
 }
+// Receivers asking to join. Drawn only when the list itself changes, so a
+// name being typed into a form isn't wiped by the next refresh.
+let joinShown = "";
+function slug(t) { return String(t || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32); }
+function drawJoins(pv) {
+  const el = $("#joinPanel"), js = (pv && pv.joins) || [];
+  const key = JSON.stringify(js.map(j => [j.id, j.state, j.code]));
+  if (key === joinShown) return;
+  joinShown = key;
+  if (!js.length) { el.style.display = "none"; el.innerHTML = ""; return; }
+  el.style.display = "";
+  el.innerHTML = `<div class="pvhead"><h2>Receivers asking to join</h2></div>` + js.map(j => {
+    if (j.state === "approved")
+      return `<div class="stream"><h3>${esc(j.rx)} <span class="badge live">approved</span></h3>
+        <div class="meta">Its settings went to ${esc(j.ip)}; it restarts and shows under Public viewing within a minute.</div></div>`;
+    const name = j.had || slug("rx-" + (j.name || j.host)) || "rx-new";
+    return `<div class="stream" id="join-${j.id}"><h3>Code <span style="font-size:22px;letter-spacing:2px">${esc(j.code)}</span>
+        <span class="meta" style="margin:0">${esc(j.host || "?")} from ${esc(j.ip)}${j.name ? " · " + esc(j.name) : ""}${j.locator ? " " + esc(j.locator) : ""}${j.had ? " · was " + esc(j.had) : ""}</span></h3>
+      <div class="meta">Approve it only if the receiver's screen shows this same code.</div>
+      <div class="grid">
+        <div><label>Stream name<input data-j="name" value="${esc(name)}"></label></div>
+        <div><label>Owner or place<input data-j="label" value="${esc(j.name || "")}"></label></div>
+        <div><label>Frequency kHz<input data-j="freq_khz" type="number" min="0" value="${j.freq_khz || ""}" placeholder="e.g. 436000"></label></div>
+        <div><label>Symbol rate kS/s<input data-j="sr" type="number" min="0" value="${j.sr || ""}" placeholder="e.g. 1000"></label></div>
+        <div style="align-self:end"><button class="b" onclick="joinAct('${j.id}','approve')">Approve</button>
+          <button class="b" onclick="joinAct('${j.id}','refuse')">Refuse</button></div>
+      </div></div>`;
+  }).join("");
+}
+async function joinAct(id, action) {
+  const body = {};
+  if (action === "approve") {
+    document.querySelectorAll(`#join-${id} [data-j]`).forEach(i => {
+      body[i.dataset.j] = i.type === "number" ? (i.value === "" ? "" : Number(i.value)) : i.value.trim(); });
+    if (cfg && cfg.hub && cfg.hub.receivers.some(r => r.name === body.name) &&
+        !confirm(`${body.name} is already here. Give it to this receiver, with a new passphrase and hub key?`)) return;
+  } else if (!confirm("Refuse this receiver?")) return;
+  try {
+    await api(`/api/hub/join/${id}/${action}`, {method: "POST", body: JSON.stringify(body)});
+    joinShown = "";
+    if (action === "approve") { alertMsg(`${body.name} approved: it joins within a minute`); loadCfg(); }
+  } catch (e) { alertMsg(e.message); }
+  setTimeout(refresh, 400);
+}
+function joinCmd() {
+  const port = cfg.hub.control_port && cfg.hub.control_port !== 9930 ? ":" + cfg.hub.control_port : "";
+  return `curl -fsSL https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/remote-rx-hub/slave/join-hub | bash -s ${cfg.hub.public_host || "THIS-ADDRESS"}${port}`;
+}
 function copyUrl(btn) {
   const inp = btn.previousElementSibling;
   inp.select();
@@ -439,6 +489,7 @@ async function refresh() {
     drawDiagram(st);
     if (st.data) drawData(st.data);
     drawHub(st.hub);
+    drawJoins(st.hub);
     $("#cards").innerHTML = card(st.input, true) + st.outputs.map(o => card(o, false)).join("");
     for (const k of openLogs) loadLog(k);
     const sn = st.snmp || {};
@@ -632,6 +683,8 @@ function newPassphrase() {
 }
 function drawRxCfg() {
   const rxs = cfg.hub.receivers;
+  const jc = document.getElementById("joinCmd");
+  if (jc) jc.value = joinCmd();
   $("#rxCfg").innerHTML = rxs.length ? rxs.map((r, i) => `<div class="grid" style="margin-bottom:6px;${i ? "border-top:1px solid var(--line);padding-top:12px" : ""}">
       <div><label>Stream name<input data-rx="${i}" data-f="name" value="${esc(r.name)}" placeholder="e.g. rx-g4xyz"></label></div>
       <div><label>Owner or place<input data-rx="${i}" data-f="label" value="${esc(r.label || "")}" placeholder="e.g. G4XYZ Crowborough"></label></div>
@@ -650,7 +703,7 @@ function drawRxCfg() {
       <div><label>Locator<input data-rx="${i}" data-m="locator" value="${esc(r.manage?.locator || "")}" placeholder="e.g. IO91XK"></label></div>
       <div><label>SRT latency ms (blank = its own)<input data-rx="${i}" data-m="srt_latency" type="number" min="20" max="8000" value="${r.manage?.srt_latency ?? ""}"></label></div>
       <div style="align-self:end"><button class="b" onclick="newRxKey(${i})">New hub key</button></div>
-      <details class="wide"><summary class="hint" style="cursor:pointer">Settings for the receiver (its /etc/lynx-slave.conf)</summary>
+      <details class="wide"><summary class="hint" style="cursor:pointer">Its settings by hand (instead of the join command)</summary>
         <pre class="log" style="display:block">${esc(rxConf(r))}</pre></details>` : ""}
     </div>`).join("") : `<div class="none">No remote receivers.</div>`;
 }

@@ -22,6 +22,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -42,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.19.0"
+VERSION = "0.20.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1046,6 +1047,12 @@ class Hub(Supervised):
         self._ckbps = {}
 
     def _line(self, line: str) -> bool:
+        if line.startswith("@join "):
+            try:
+                handle_join(json.loads(line[6:]))
+            except Exception as e:      # a stranger's packet must never stop the figures
+                self.add_log(f"a request to join: {e}")
+            return True
         if not line.startswith("@stats "):
             if "cannot use port" in line:
                 line += " (is MediaMTX or another server still using it?)"
@@ -1118,7 +1125,7 @@ class Hub(Supervised):
                 "publish_id": f"publish:{n}",
                 "source": ("this Lynx-Edge's input" if n == local else
                            (pub["addr"] if pub else
-                            f"waiting for the receiver to call port {rx['port']}" if rx else "no source connected")),
+                            f"waiting for the receiver to call port {rx_own_port(h, rx) or h.get('rx_port')}" if rx else "no source connected")),
                 "rx": {"port": rx_own_port(h, rx) or int(h.get("rx_port", 0) or 0),
                        "own_port": bool(rx_own_port(h, rx)), "label": rx.get("label", ""),
                        "since": pub["since"] if pub else None,
@@ -1140,6 +1147,7 @@ class Hub(Supervised):
                 "host": host, "max_viewers": int(h.get("max_viewers", 0) or 0),
                 "viewers": viewers_total, "out_mbps": round(out_mbps, 2),
                 "blocked": snap.get("blocked", 0), "streams": streams,
+                "joins": joins_view() if live else [],
                 "error": None if live else (_hub_build["error"] if h.get("enabled") else None),
                 "last_log": st["last_log"], "restarts": st["restarts"]}
 
@@ -1246,6 +1254,176 @@ def manage_receivers(snap: dict) -> None:
             elif now - upd.get("sent", 0) >= 10:
                 upd["sent"] = now
                 hub.send(f"send {name} {_signed(RX_UPD_MAGIC, {'v': upd['v'], 'cmd': 'update', 'ref': upd['ref']}, key).hex()}")
+
+
+# ---------------------------------------------------------------- receivers asking to join
+# A Remote Rx runs slave/join_hub.py with this hub's address. It asks to
+# join on the control port; the hub passes that up here as "@join {json}".
+# Each side makes a fresh X25519 key pair, and both show a six-digit code
+# worked out from the two public keys. Someone checks the codes match and
+# approves it on this page; the receiver's stream name, passphrase, hub key
+# and settings then go back encrypted with the key the two sides agreed.
+# Anyone can ask; nothing is added until someone approves it here.
+JOIN_TTL = 900            # seconds a request is kept after its last packet
+JOIN_MAX = 20
+_joins = {}               # id -> request
+_P25519 = 2 ** 255 - 19
+
+
+def x25519(k: bytes, u: bytes) -> bytes:
+    """RFC 7748, in plain Python: one key agreement per join."""
+    k = bytearray(k)
+    k[0] &= 248
+    k[31] &= 127
+    k[31] |= 64
+    n, P = int.from_bytes(k, "little"), _P25519
+    x1 = int.from_bytes(u, "little") & ((1 << 255) - 1)
+    x2, z2, x3, z3, swap = 1, 0, x1, 1, 0
+    for t in reversed(range(255)):
+        bit = (n >> t) & 1
+        swap ^= bit
+        if swap:
+            x2, x3, z2, z3 = x3, x2, z3, z2
+        swap = bit
+        a, b = x2 + z2, x2 - z2
+        aa, bb = a * a % P, b * b % P
+        e = aa - bb
+        c, d = x3 + z3, x3 - z3
+        da, cb = d * a % P, c * b % P
+        x3, z3 = (da + cb) ** 2 % P, x1 * (da - cb) ** 2 % P
+        x2, z2 = aa * bb % P, e * (aa + 121665 * e) % P
+    if swap:
+        x2, z2 = x3, z3
+    return (x2 * pow(z2, P - 2, P) % P).to_bytes(32, "little")
+
+
+def join_code(rx_pub: bytes, hub_pub: bytes) -> str:
+    d = hashlib.sha256(b"lynx-join-code" + rx_pub + hub_pub).digest()
+    n = int.from_bytes(d[:4], "big") % 1000000
+    return f"{n // 1000:03d} {n % 1000:03d}"
+
+
+def _join_seal(j: dict, plain: bytes) -> dict:
+    prk = hmac.new(b"lynx-join-1", j["shared"] + j["rx_pub"] + j["pub"], hashlib.sha256).digest()
+    enc = hmac.new(prk, b"enc\x01", hashlib.sha256).digest()
+    mac = hmac.new(prk, b"mac\x01", hashlib.sha256).digest()
+    nonce = secrets.token_bytes(16)
+    stream = b""
+    while len(stream) < len(plain):
+        stream += hmac.new(enc, nonce + (len(stream) // 32).to_bytes(4, "big"), hashlib.sha256).digest()
+    ct = bytes(a ^ b for a, b in zip(plain, stream))
+    return {"pub": j["pub"].hex(), "n": nonce.hex(), "ct": ct.hex(),
+            "tag": hmac.new(mac, nonce + ct, hashlib.sha256).hexdigest()}
+
+
+def _join_reply(jid: str, kind: str, body: dict = None) -> None:
+    msg = f"LXH1 {kind} {jid}\n" + (json.dumps(body, separators=(",", ":")) if body else "")
+    hub.send(f"reply {jid} {msg.encode().hex()}")
+
+
+def _plain(v, n=40) -> str:
+    return re.sub(r"[^A-Za-z0-9 ._:/@+()'-]", "", str(v or ""))[:n]
+
+
+def handle_join(m: dict) -> None:
+    now = time.time()
+    for k in [k for k, j in _joins.items() if now - j["last"] > JOIN_TTL]:
+        _joins.pop(k)
+    jid = str(m.get("id", ""))
+    if not re.match(r"^[0-9a-f]{16}$", jid):
+        return
+    body = json.loads(bytes.fromhex(m.get("body", "")).decode("utf-8", "replace") or "{}")
+    rx_pub = bytes.fromhex(str(body.get("pub", "")))
+    if len(rx_pub) != 32:
+        return
+    j = _joins.get(jid)
+    if j and j["rx_pub"] != rx_pub:
+        return                          # someone else's id: the first key keeps it
+    if not j:
+        if len(_joins) >= JOIN_MAX:
+            return
+        priv = secrets.token_bytes(32)
+        pub = x25519(priv, (9).to_bytes(32, "little"))
+        def num(k):
+            try:
+                return int(body.get(k)) if body.get(k) not in (None, "") else None
+            except (TypeError, ValueError):
+                return None
+        j = _joins[jid] = {
+            "id": jid, "rx_pub": rx_pub, "pub": pub, "shared": x25519(priv, rx_pub),
+            "code": join_code(rx_pub, pub), "first": now, "state": "waiting",
+            "host": _plain(body.get("host")), "name": _plain(body.get("name")),
+            "locator": _plain(body.get("locator"), 10), "had": _plain(body.get("had")),
+            "freq_khz": num("freq_khz"), "sr": num("sr"), "srt_latency": num("srt_latency")}
+        hub.add_log(f"a receiver at {m.get('ip')} ({j['host'] or '?'}) asks to join: code {j['code']}")
+    j["last"], j["ip"] = now, str(m.get("ip", ""))
+    if j["state"] == "approved":
+        rx = next((r for r in (cfg.get("hub") or {}).get("receivers", []) if r.get("name") == j["rx"]), None)
+        if not rx or not rx.get("hub_key"):
+            return
+        h = cfg.get("hub") or {}
+        w = {"hub_name": rx["name"], "srt_passphrase": rx["passphrase"], "hub_key": rx["hub_key"],
+             "srt_port": rx_own_port(h, rx) or int(h.get("rx_port", 0) or 0),
+             "control_port": int(h.get("control_port", 0) or 0),
+             "settings": rx_settings_body(rx) if (rx.get("manage") or {}).get("freq_khz") else {}}
+        _join_reply(jid, "welcome", _join_seal(j, json.dumps(w).encode()))
+        if not j.get("sent"):
+            j["sent"] = now
+            hub.add_log(f"receiver {rx['name']}: joined from {j['ip']}")
+    elif j["state"] == "refused":
+        _join_reply(jid, "refused")
+    else:
+        _join_reply(jid, "wait", {"pub": j["pub"].hex()})
+
+
+def joins_view() -> list:
+    now = time.time()
+    out = []
+    for j in sorted(_joins.values(), key=lambda j: j["first"]):
+        if now - j["last"] > JOIN_TTL or j["state"] == "refused":
+            continue
+        if j["state"] == "approved" and now - j["last"] > 60:
+            continue                    # it has what it needs, and stopped asking
+        out.append({**{k: j.get(k) for k in ("id", "code", "state", "host", "name", "locator", "had",
+                                             "freq_khz", "sr", "ip", "rx")},
+                    "waiting_s": int(now - j["first"]), "heard_s": int(now - j["last"])})
+    return out
+
+
+def approve_join(jid: str, a: dict) -> str:
+    """Add the receiver (or give an existing one new secrets) and let it in."""
+    j = _joins.get(jid)
+    if not j or time.time() - j["last"] > JOIN_TTL:
+        raise ValueError("that request has gone: run the join command on the receiver again")
+    name = str(a.get("name", "")).strip()
+    if not ID_RE.match(name):
+        raise ValueError("stream name: lower case letters, digits, - or _")
+    new = json.loads(json.dumps(cfg))
+    h = new.setdefault("hub", {})
+    if not int(h.get("control_port", 0) or 0) or not int(h.get("rx_port", 0) or 0):
+        raise ValueError("set the receivers' port and control port first")
+    rxs = h.setdefault("receivers", [])
+    rx = next((r for r in rxs if r.get("name") == name), None)
+    if rx is None:
+        rx = {"name": name, "max": 0}
+        rxs.append(rx)
+    rx["label"] = str(a.get("label", rx.get("label", "")) or "")[:60]
+    rx["passphrase"] = secrets.token_hex(12)
+    rx["hub_key"] = secrets.token_hex(16)
+    m = rx.get("manage") or {}
+    for k in ("freq_khz", "sr", "srt_latency"):
+        v = a.get(k, m.get(k) if m.get(k) not in (None, "", 0) else j.get(k))
+        m[k] = int(v) if v not in (None, "") else (None if k == "srt_latency" else 0)
+    # "name" in the request is the stream name; the name on panels is the site's
+    m["name"] = str(a.get("site_name", m.get("name") or j.get("name") or "") or "")[:40]
+    m["locator"] = str(a.get("locator", m.get("locator") or j.get("locator") or "") or "")[:10]
+    if not m["freq_khz"] or not m["sr"]:
+        raise ValueError("give it a frequency and symbol rate")
+    rx["manage"] = m
+    apply_config(new)
+    j["state"], j["rx"] = "approved", name
+    hub.add_log(f"receiver {name}: approved to join (code {j['code']})")
+    return name
 
 
 hub = Hub()
@@ -2153,6 +2331,24 @@ def api_rx_update(name: str, ref: str = "remote-rx-hub"):
                         "from_ver": (p.get("rx_ver") or "")[4:], "result": None, "sent": 0}
     hub.add_log(f"receiver {name}: asked to update to {ref}")
     return {"ok": True}
+
+
+@app.post("/api/hub/join/{jid}/{action}")
+def api_hub_join(jid: str, action: str, a: dict = Body(default={})):
+    """Approve a receiver waiting to join (with its stream name and
+    settings), or refuse it."""
+    if action == "refuse":
+        j = _joins.get(jid)
+        if j:
+            j["state"] = "refused"
+            hub.add_log(f"a request to join (code {j['code']}) refused")
+        return {"ok": True}
+    if action != "approve":
+        raise HTTPException(400, "approve or refuse")
+    try:
+        return {"ok": True, "name": approve_join(jid, a)}
+    except (ValueError, TypeError, KeyError) as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/hub/{action}")

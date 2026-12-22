@@ -140,6 +140,16 @@ static Allow allow[MAX_ALLOW];
  * player that retries every second doesn't fill the log. */
 #define MAX_BLOCK 64
 #define MAX_QUIET 64
+/* A receiver asking to join: "LXH1 join ID" from anyone, its body passed
+ * up to Lynx-Edge as "@join {json}", and Lynx-Edge's answers sent back to
+ * the address it came from. The hub keeps no secrets here: the receiver
+ * and Lynx-Edge agree a key between them, and nothing joins until someone
+ * approves it on the web page. */
+#define MAX_JOIN     32
+#define JOIN_PER_IP  2
+#define JOIN_TTL     300
+typedef struct { char id[17]; struct sockaddr_in addr; time_t seen, fwd; } Join;
+static Join joins[MAX_JOIN];
 typedef struct { uint32_t ip; time_t until; } Block;
 typedef struct { uint32_t ip; int why; time_t at; } Quiet;
 static Block blocks[MAX_BLOCK];
@@ -915,6 +925,62 @@ static void ctl_send(const void *buf, size_t len, const struct sockaddr_in *to)
     sendto(ctl_fd, buf, len, 0, (const struct sockaddr *)to, sizeof *to);
 }
 
+static int valid_join_id(const char *s)
+{
+    size_t i = 0;
+    for (; s[i]; i++)
+        if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f')))
+            return 0;
+    return i == 16;
+}
+
+static void read_join(const char *id, const struct sockaddr_in *from, const char *body, size_t bl,
+                      time_t now, const char *who)
+{
+    if (!valid_join_id(id) || bl > 1500)
+        return;
+    int slot = -1, free_slot = -1, from_ip = 0;
+    for (int i = 0; i < MAX_JOIN; i++) {
+        Join *j = &joins[i];
+        if (j->seen && now - j->seen > JOIN_TTL)
+            j->seen = 0;
+        if (!j->seen) {
+            if (free_slot < 0)
+                free_slot = i;
+            continue;
+        }
+        if (!strcmp(j->id, id))
+            slot = i;
+        else if (j->addr.sin_addr.s_addr == from->sin_addr.s_addr)
+            from_ip++;
+    }
+    if (slot < 0) {
+        if (free_slot < 0 || from_ip >= JOIN_PER_IP) {
+            if (should_log(from->sin_addr.s_addr, 3003))
+                logf_("ignored a request to join from %s: too many waiting", who);
+            return;
+        }
+        slot = free_slot;
+        memset(&joins[slot], 0, sizeof joins[slot]);
+        memcpy(joins[slot].id, id, 17);
+        logf_("a receiver at %s asks to join", who);
+    }
+    Join *j = &joins[slot];
+    j->addr = *from;                /* the last address wins: a NAT can move it */
+    j->seen = now;
+    if (j->fwd == now)
+        return;                     /* at most once a second each */
+    j->fwd = now;
+    char hex[3001];
+    for (size_t i = 0; i < bl; i++)
+        sprintf(hex + 2 * i, "%02x", (unsigned char)body[i]);
+    hex[2 * bl] = 0;
+    char ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &from->sin_addr, ip, sizeof ip);
+    fprintf(stderr, "@join {\"id\":\"%s\",\"ip\":\"%s\",\"body\":\"%s\"}\n", id, ip, hex);
+    fflush(stderr);
+}
+
 static void read_control(void)
 {
     char buf[4097];
@@ -1012,6 +1078,8 @@ static void read_control(void)
             x->subs[slot].addr = from;
             x->subs[slot].seen = now;
             ctl_send(reply, (size_t)len, &from);
+        } else if (!strcmp(kind, "join")) {
+            read_join(name, &from, nl ? nl + 1 : "", nl ? (size_t)(n - (nl + 1 - buf)) : 0, now, who);
         } else if (!strcmp(kind, "cfg") && x && nl) {
             int ok = 0;
             for (int i = 0; i < MAX_SUBS; i++)
@@ -1142,6 +1210,30 @@ static void command(char *line)
         }
         ctl_send(out, n, &rxs[r].ctl);
         rxs[r].ctl_out++;
+    } else if (!strncmp(line, "reply ", 6)) {
+        /* reply ID HEX: Lynx-Edge's answer to a receiver asking to join. */
+        char id[24];
+        int off = 0;
+        if (sscanf(line + 6, "%20s %n", id, &off) != 1 || !off || ctl_fd < 0)
+            return;
+        const char *hex = line + 6 + off;
+        size_t hl = strlen(hex);
+        if (hl % 2 || hl > 3000)
+            return;
+        time_t now = time(NULL);
+        for (int i = 0; i < MAX_JOIN; i++) {
+            if (!joins[i].seen || now - joins[i].seen > JOIN_TTL || strcmp(joins[i].id, id))
+                continue;
+            unsigned char out[1500];
+            size_t n = 0;
+            for (size_t k = 0; k < hl; k += 2) {
+                unsigned v;
+                if (sscanf(hex + k, "%2x", &v) != 1)
+                    return;
+                out[n++] = (unsigned char)v;
+            }
+            ctl_send(out, n, &joins[i].addr);
+        }
     } else if (!strncmp(line, "quit", 4))
         stopping = 1;
 }
