@@ -10,6 +10,8 @@
 #
 #   curl -fsSL .../install.sh | LYNX_EDGE_INSTANCE=gb3oo LYNX_EDGE_GUI_PORT=8082 LYNX_EDGE_SRT_PORT=9000 bash
 #
+# LYNX_EDGE_BRANCH=NAME installs a test branch instead of main.
+#
 # Run it as your normal user (it uses sudo where it must). Running it again
 # updates the files and keeps your settings. It:
 #   - installs Python with FastAPI and uvicorn, ffmpeg (with SRT) and TSDuck
@@ -19,7 +21,9 @@
 #   - opens the firewall (if ufw is on) for the GUI, SRT and SNMP
 set -euo pipefail
 
-REPO="https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main"
+BRANCH="${LYNX_EDGE_BRANCH:-main}"     # a test branch, for example remote-rx-hub
+case "$BRANCH" in *[!A-Za-z0-9._-]*) echo "LYNX_EDGE_BRANCH: letters, digits, . _ and - only"; exit 1;; esac
+REPO="https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/$BRANCH"
 INSTANCE="${LYNX_EDGE_INSTANCE:-}"
 if [ -n "$INSTANCE" ]; then
     case "$INSTANCE" in *[!a-z0-9-]*) echo "LYNX_EDGE_INSTANCE: lower case letters, digits and - only"; exit 1;; esac
