@@ -190,6 +190,12 @@
       <div id="rxCfgWrap">
         <div class="outhead"><h2>Remote receivers</h2>
           <button class="b" onclick="addRx()">+ Receiver</button></div>
+        <div class="grid" style="margin-bottom:10px">
+          <div><label>New receivers may ask to join<select data-k="hub.join_open" data-bool="1"><option value="true">Yes, with the Enigma code</option><option value="false">No, nobody new</option></select></label></div>
+          <div class="wide"><label>Enigma code: the members' joining code<span style="display:flex;gap:6px"><input data-k="hub.join_code" id="joinCode" readonly autocomplete="off" placeholder="press New code" style="font-family:ui-monospace,monospace;letter-spacing:1px">
+            <button class="b" onclick="copyUrl(this)">Copy</button><button class="b" style="white-space:nowrap" onclick="newJoinCode()">New code</button></span></label></div>
+          <div class="wide hint" id="joinCodeNote">Send this to BATC members yourself: they type it on the receiver's set-up page, or after the join command. It carries this hub's address (its public name, looked up now, and the control port), so no image or published file has to, and only receivers given it can ask to join; any other request is ignored and never shows here. New code (then Save) stops new requests with the old one; receivers already approved, and their asking again by themselves, aren't affected. Make a new one if this hub's address or control port changes. <b id="joinDropped"></b></div>
+        </div>
         <div class="grid" style="margin-bottom:10px"><div><label>Receivers' port (UDP)<input data-k="hub.rx_port" type="number" min="0" max="65535"></label></div>
           <div><label>Control port (UDP, 0 = off)<input data-k="hub.control_port" type="number" min="0" max="65535"></label></div>
           <div class="wide"><label>Other addresses for this hub, for the receivers (separated by commas)<input id="hubAlt" placeholder="e.g. new.example.org (empty: only the public name)"></label></div>
@@ -439,6 +445,9 @@ let joinShown = "";
 function slug(t) { return String(t || "").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32); }
 function drawJoins(pv) {
   const el = $("#joinPanel"), js = (pv && pv.joins) || [];
+  const dr = $("#joinDropped");
+  if (dr) dr.textContent = (cfg && cfg.hub && !cfg.hub.join_code ? "No Enigma code yet: no new receiver can ask to join. " : "") +
+    (pv && pv.join_dropped ? `${pv.join_dropped} request${pv.join_dropped > 1 ? "s" : ""} without the code ignored in the last hour.` : "");
   const key = JSON.stringify(js.map(j => [j.id, j.state, j.code]));
   if (key === joinShown) return;
   joinShown = key;
@@ -484,9 +493,20 @@ async function joinAct(id, action) {
   } catch (e) { alertMsg(e.message); }
   setTimeout(refresh, 400);
 }
+async function newJoinCode() {
+  collect();
+  if (cfg.hub.join_code && !confirm("Make a new Enigma code? Once saved, receivers given the old one can no longer ask to join (those already joined aren't affected).")) return;
+  try {
+    const r = await api("/api/hub/join_code", {method: "POST", body: JSON.stringify({host: cfg.hub.public_host, port: cfg.hub.control_port})});
+    $("#joinCode").value = r.code;
+    setMsg(`New Enigma code for ${cfg.hub.public_host} (${r.ip}), control port ${r.port}: Save to use it`, "ok");
+    const jc = document.getElementById("joinCmd"); if (jc) jc.value = joinCmd();
+  } catch (e) { setMsg(e.message, "err"); }
+}
 function joinCmd() {
   const port = cfg.hub.control_port && cfg.hub.control_port !== 9930 ? ":" + cfg.hub.control_port : "";
-  return `curl -fsSL https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/remote-rx-hub/slave/join-hub | bash -s ${cfg.hub.public_host || "THIS-ADDRESS"}${port}`;
+  const code = ($("#joinCode") && $("#joinCode").value.trim()) || cfg.hub.join_code || "";
+  return `curl -fsSL https://raw.githubusercontent.com/G8YTZ/lynx-datv-receiver/remote-rx-hub/slave/join-hub | bash -s ${code || "ENIGMA CODE"}`;
 }
 function copyUrl(btn) {
   const inp = btn.previousElementSibling;
@@ -654,7 +674,7 @@ async function loadCfg() {
   cfg = await api("/api/config");
   cfg.snmp = Object.assign({enabled: false, port: 161, community: "public"}, cfg.snmp || {});
   cfg.hub = Object.assign({enabled: false, port: 8890, latency_ms: 500, max_viewers: 20, public_host: "",
-    local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, rx_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
+    local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, join_open: true, join_code: "", rx_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
   $("#hubStreams").value = cfg.hub.streams.map(x => x.max ? `${x.name}:${x.max}` : x.name).join(", ");
   $("#hubAllow").value = cfg.hub.publish_allow.join(", ");
   $("#hubAlt").value = (cfg.hub.alt_hosts || []).join(", ");
@@ -835,6 +855,10 @@ function rxHint(r) {
     ` · viewers open <code>srt://${host}:${esc(String(cfg.hub.port))}?streamid=read:${esc(r.name)}</code>` +
     (cfg.hub.enabled ? "" : ` · <b style="color:var(--wait)">Public viewing is Off: nothing is listening for it yet</b>`);
 }
+document.addEventListener("input", e => {
+  if (e.target.id !== "joinCode") return;
+  const jc = document.getElementById("joinCmd"); if (jc) jc.value = joinCmd();
+});
 // Keep each row's addresses in step with what's typed, before any save.
 document.addEventListener("input", e => {
   if (!e.target.closest || !e.target.closest("#rxCfg, #pvCfgGrid")) return;

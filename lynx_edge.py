@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.29.0"
+VERSION = "0.29.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -117,6 +117,14 @@ def save_config(data: dict) -> None:
 # as "not delivered: type it again".
 WIFI_PSK_TTL = 3600
 _psk_mem = {}            # (receiver, ssid) -> {"psk", "v", "until"}
+
+
+def check_join_code(old: dict, new: dict) -> None:
+    """A changed Enigma code must be a real one. Checked on Save only, so an
+    old code in a saved config can't stop the hub starting."""
+    jc = str(new.get("join_code", "") or "").strip()
+    if jc and jc != str(old.get("join_code", "") or "").strip() and not read_join_code(jc):
+        raise ValueError("Enigma code: press New code to make one (it carries this hub's address)")
 
 
 def keep_owners(old: dict, new: dict) -> None:
@@ -1303,6 +1311,7 @@ class Hub(Supervised):
                 "viewers": viewers_total, "out_mbps": round(out_mbps, 2),
                 "blocked": snap.get("blocked", 0), "streams": streams,
                 "joins": joins_view() if live else [],
+                "join_dropped": _join_dropped["n"],
                 "control_old": ({"port": int(h["control_port_old"]),
                                  "waiting": control_old_waiting(h, by_name)}
                                 if int(h.get("control_port_old", 0) or 0) else None),
@@ -1762,6 +1771,13 @@ def handle_join(m: dict) -> None:
     if not j:
         if len(_joins) >= JOIN_MAX:
             return
+        if not join_admitted(jid, rx_pub, body, str(m.get("ip", ""))):
+            # Nothing kept, nothing shown. The answer only says "not with that
+            # code", so a member's receiver can ask its owner for the right one;
+            # each packet is checked afresh, so the same request then gets in.
+            if (cfg.get("hub") or {}).get("join_open", True):
+                _join_reply(jid, "nocode")
+            return
         priv = secrets.token_bytes(32)
         pub = x25519(priv, (9).to_bytes(32, "little"))
         def num(k):
@@ -1784,6 +1800,7 @@ def handle_join(m: dict) -> None:
             return
         h = cfg.get("hub") or {}
         w = {"hub_name": rx["name"], "srt_passphrase": rx["passphrase"], "hub_key": rx.get("hub_key", ""),
+             "hub_host": str(h.get("public_host", "") or ""),
              "srt_port": rx_own_port(h, rx) or int(h.get("rx_port", 0) or 0),
              "control_port": int(h.get("control_port", 0) or 0),
              "settings": rx_settings_body(rx) if (rx.get("manage") or {}).get("freq_khz") else {}}
@@ -1799,6 +1816,70 @@ def handle_join(m: dict) -> None:
         _join_reply(jid, "refused")
     else:
         _join_reply(jid, "wait", {"pub": j["pub"].hex()})
+
+
+JOIN_PER_IP = 3
+
+
+def make_join_code(ip: str, port: int) -> str:
+    """The members' joining code, the "Enigma code" (Justin, 22 Dec 2026):
+    where this hub is and the proof of membership in one, the same as
+    make_join_code in the receiver's join_hub.py. 20 bytes: version 1, IPv4
+    address, control port, 96 random bits, first byte of sha256 of those 19;
+    35 letters A-Z (base 26) in groups of five."""
+    b = bytes([1]) + socket.inet_aton(ip) + int(port).to_bytes(2, "big") + secrets.token_bytes(12)
+    b += hashlib.sha256(b).digest()[:1]
+    n, out = int.from_bytes(b, "big"), ""
+    for _ in range(35):
+        n, d = divmod(n, 26)
+        out = chr(65 + d) + out
+    return " ".join(out[i:i + 5] for i in range(0, 35, 5))
+
+
+def read_join_code(text: str):
+    c = norm_join_code(text)
+    if len(c) != 35 or not re.match(r"^[A-Z]+$", c):
+        return None
+    n = 0
+    for ch in c:
+        n = n * 26 + ord(ch) - 65
+    if n >> 160:
+        return None
+    b = n.to_bytes(20, "big")
+    if b[0] != 1 or hashlib.sha256(b[:19]).digest()[:1] != b[19:]:
+        return None
+    return socket.inet_ntoa(b[1:5]), int.from_bytes(b[5:7], "big")
+
+
+def norm_join_code(c) -> str:
+    """As typed or as printed: case, spaces and dashes don't matter."""
+    return re.sub(r"[\s-]", "", str(c or "")).upper()
+_join_dropped = {"n": 0, "since": time.time()}   # requests ignored, for the page
+
+
+def join_admitted(jid: str, rx_pub: bytes, body: dict, ip: str) -> bool:
+    """Only BATC members' receivers may ask (Justin, 22 Dec 2026: "I don't
+    want thousands of random receiver requests"). A receiver that already
+    holds a hub key this page gave out may always ask (it is let back in by
+    itself); any other must prove it knows the members' joining code, and
+    only while new receivers are allowed. The rest are ignored, unanswered."""
+    h = cfg.get("hub") or {}
+    auth = str(body.get("auth", ""))
+    if re.match(r"^[0-9a-f]{64}$", auth):
+        msg = "\n".join(("lynx-join-auth", jid, rx_pub.hex())).encode()
+        keys = [k for rx in h.get("receivers", []) for k in [rx.get("hub_key")] + list(rx.get("prev_hub_keys") or []) if k]
+        keys += [e["key"] for e in h.get("retired_keys", [])]
+        if any(hmac.compare_digest(hmac.new(k.encode(), msg, hashlib.sha256).hexdigest(), auth) for k in keys):
+            return True
+    code = norm_join_code(h.get("join_code", ""))
+    ok = (h.get("join_open", True) and code and sum(1 for j in _joins.values() if j.get("ip") == ip) < JOIN_PER_IP and
+          hmac.compare_digest(hmac.new(code.encode(), "\n".join(("lynx-join-member", jid, rx_pub.hex())).encode(),
+                                       hashlib.sha256).hexdigest(), str(body.get("member", ""))))
+    if not ok:
+        if time.time() - _join_dropped["since"] > 3600:
+            _join_dropped.update(n=0, since=time.time())
+        _join_dropped["n"] += 1
+    return bool(ok)
 
 
 def _join_identify(j: dict) -> None:
@@ -1920,6 +2001,7 @@ def apply_config(new: dict) -> None:
     keep_old_keys(cfg.get("hub") or {}, new.get("hub") or {})
     keep_old_control(cfg.get("hub") or {}, new.get("hub") or {})
     keep_owners(cfg.get("hub") or {}, new.get("hub") or {})
+    check_join_code(cfg.get("hub") or {}, new.get("hub") or {})
     typed = wifi_secrets_in(cfg.get("hub") or {}, new.get("hub") or {})
     stamp_receivers(cfg.get("hub") or {}, new.get("hub") or {})
     by = {r.get("name"): r for r in (new.get("hub") or {}).get("receivers", [])}
@@ -2800,6 +2882,23 @@ def api_rx_update(name: str, ref: str = "remote-rx-hub"):
                         "from_ver": (p.get("rx_ver") or p.get("rx_stray_ver") or "")[4:], "result": None, "sent": 0}
     hub.add_log(f"receiver {name}: asked to update to {ref}")
     return {"ok": True}
+
+
+@app.post("/api/hub/join_code")
+def api_new_join_code(a: dict = Body(default={})):
+    """A new members' joining code, for this hub's public name (looked up to
+    its IPv4 address now) and control port. Not saved until Save."""
+    host = str(a.get("host", "") or "").strip()
+    port = int(a.get("port", 0) or 0)
+    if not host or not HOST_RE.match(host):
+        raise HTTPException(400, "set this hub's public name first: the code carries its address")
+    if not 0 < port < 65536:
+        raise HTTPException(400, "set the control port first")
+    try:
+        ip = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)[0][4][0]
+    except (OSError, IndexError) as e:
+        raise HTTPException(400, f"can't find {host}'s address: {e}")
+    return {"code": make_join_code(ip, port), "ip": ip, "port": port}
 
 
 @app.post("/api/hub/join/{jid}/{action}")

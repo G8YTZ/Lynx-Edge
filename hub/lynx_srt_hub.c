@@ -164,7 +164,7 @@ static Allow allow[MAX_ALLOW];
  * and Lynx-Edge agree a key between them, and nothing joins until someone
  * approves it on the web page. */
 #define MAX_JOIN     32
-#define JOIN_PER_IP  2
+#define JOIN_PER_IP  4
 #define JOIN_TTL     300
 typedef struct { char id[17]; struct sockaddr_in addr; time_t seen, fwd; int sock; } Join;
 static Join joins[MAX_JOIN];
