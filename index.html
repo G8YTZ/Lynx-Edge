@@ -376,6 +376,11 @@ function drawHub(pv) {
       h += `<div class="meta">Remote receiver${r.label ? " " + esc(r.label) : ""}: calls port <b>${r.port}</b> with its passphrase${r.since != null ? ", connected " + fmtAge(r.since) : ""}</div>`;
       h += `<div class="meta">${heard ? `Heartbeat: <b>${esc(r.status.replace(/^RX1 /, ""))}</b>${r.site ? " · " + esc(r.site.replace(/^SITE /, "")) : ""}`
         : r.heard_s < 0 ? "No heartbeat yet" : `No heartbeat for ${fmtAge(r.heard_s)}`} · ${r.managers} Lynx${r.managers === 1 ? "" : "es"} subscribed</div>`;
+      if (heard && r.wifi && r.wifi.now) {
+        const dbm = (r.wifi.seen && r.wifi.seen[r.wifi.now]) ?? (r.net.match(/^wifi (-?\d+)/) || [])[1];
+        h += `<div class="meta">Wi-Fi <span class="badge live">In use</span> <b>${esc(r.wifi.now)}</b>${dbm != null ? ` · ${dbm} dBm` : ""}` +
+          (r.wifi.have.length > 1 ? ` · ${r.wifi.have.length - 1} other network${r.wifi.have.length > 2 ? "s" : ""} known` : "") + `</div>`;
+      }
       if (heard && (r.version || r.tuner || r.quality))
         h += `<div class="meta">${r.tuner ? esc(r.tuner) + " · " : ""}${r.version ? "version " + esc(r.version) : ""}${r.net ? " · network " + esc(r.net) : ""}${r.quality ? " · " + esc(r.quality) : ""}</div>`;
       const m = r.manage || {};
@@ -815,12 +820,20 @@ function wifiState(r, w) {
   if (!h.wifi) return "receiver can't report Wi-Fi yet";
   return wifiWords(h.wifi, w.ssid, h.wifi.have.includes(w.ssid) ? "on the receiver" : "sending…");
 }
+// Green In use, amber Available, red Unavailable (Justin, 22 Dec 2026),
+// word and colour both; Unknown when the receiver isn't reporting scans.
+function wifiBadge(h, ssid) {
+  const wf = h && h.wifi;
+  const [cls, word] = !wf ? ["", "Unknown"] : wf.now === ssid ? ["live", "In use"]
+    : wf.seen == null ? ["", "Unknown"] : wf.seen[ssid] != null ? ["waiting", "Available"] : ["retrying", "Unavailable"];
+  return `<span class="badge ${cls}" style="white-space:nowrap;min-width:84px;text-align:center">${word}</span>`;
+}
 function wifiWords(wf, ssid, known) {
   const now = wf.now === ssid, sig = wf.seen ? wf.seen[ssid] : undefined;
-  const range = wf.seen == null ? "" : sig == null ? " · not in range" : ` · in range, ${sig} dBm`;
+  const range = sig == null ? "" : ` · ${sig} dBm`;
   const p = wf.proven ? wf.proven[ssid] : undefined;
   const proven = wf.proven == null ? "" : p ? ` · reached the hub ${fmtDur(p)} unbroken` : " · not proven yet";
-  return (now ? "✓ in use now" : known === "sending…" ? known : "✓ " + known) + range + proven;
+  return known + range + proven;
 }
 function fmtDur(s) { return s >= 86400 ? `${Math.floor(s / 86400)} d` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} m` : `${Math.floor(s / 60)} min`; }
 // Justin's rule: a network can only go if what's left includes one that has
@@ -853,6 +866,7 @@ function wifiOther(r, i) {
   const h = rxLive[r.name], mine = ((r.manage && r.manage.wifi) || []).map(w => w.ssid);
   if (!h || !h.wifi) return "";
   return h.wifi.have.filter(n => !mine.includes(n)).map(n => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
+    ${wifiBadge(h, n)}
     <input readonly value="${esc(n)}" style="flex:1"><span class="hint" style="white-space:nowrap">${wifiWords(h.wifi, n, "on the receiver")} · set up on the receiver itself</span>${prefBox(i, n)}
     ${h.wifi.now === n ? "" : `<button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Use now</button>`}
     ${(r.manage.wifi_remove || []).includes(n)
@@ -871,7 +885,8 @@ function drawWifiStates() {
   if (!cfg || !cfg.hub) return;
   cfg.hub.receivers.forEach((r, i) => ((r.manage && r.manage.wifi) || []).forEach((w, j) => {
     const b = document.getElementById(`wifidel-${i}-${j}`), why = document.getElementById(`wifiwhy-${i}-${j}`);
-    const blk = removeBlock(r, w.ssid);
+    const blk = removeBlock(r, w.ssid), bd = document.getElementById(`wifibadge-${i}-${j}`), bh = wifiBadge(rxLive[r.name], w.ssid);
+    if (bd && bd.innerHTML !== bh) bd.innerHTML = bh;
     if (b) { b.disabled = !!blk; b.title = blk; }
     if (why) why.textContent = blk ? `Remove ${w.ssid}: ${blk}` : "";
   }));
@@ -888,6 +903,7 @@ function wifiRows(r, i) {
   const ws = (r.manage && r.manage.wifi) || [];
   return `<div class="wide"><label>Wi-Fi networks (tick the preferred one; Apply sends a new one at once, password encrypted)</label>
     ${ws.map((w, j) => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
+      ${w._new ? `<span class="badge" style="min-width:84px;text-align:center">New</span>` : `<span id="wifibadge-${i}-${j}">${wifiBadge(rxLive[r.name], w.ssid)}</span>`}
       <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)">
       <input data-w="${i}:${j}:psk" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
       ${w._new ? `<button class="b go" onclick="applyWifi(${i},${j})">Apply</button><button class="b" onclick="delWifi(${i},${j})">Cancel</button>`
