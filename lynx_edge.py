@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.31.0"
+VERSION = "0.31.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -2876,6 +2876,7 @@ def api_status():
                 "uplink_mbps": float(cfg.get("uplink_mbps", 0) or 0)}
     return {"version": VERSION, "input": inp, "outputs": outs, "data": data,
             "edge_label": cfg.get("edge_label", "Lynx-Edge"),
+            "theme": cfg.get("theme", "") if cfg.get("theme", "") in ("", "batc") else "",
             "http_port": cfg.get("http_port", 8081), "snmp": snmp_status(), "tsduck": tsp,
             "udp_buffer_low": udp_buffer_low(),
             "programmes": meter.program_list() if meter else [], "hub": pv}

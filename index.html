@@ -10,6 +10,37 @@
     --text: #f2f2f4; --muted: #9a9aa6; --live: #22c55e; --wait: #f59e0b; --bad: #ef4444; --off: #5b5b66;
   }
   * { box-sizing: border-box; }
+  /* BATC: the colours of batc.org.uk (22 Dec 2026): deep blue page
+     (#044b87) round white panels, a blue gradient header, light grey menu
+     with a blue tab for the one open, blue links, Ubuntu type. Colours only,
+     no BATC logo. Badges keep green, amber and red. */
+  body.batc {
+    --red: #0b5ea8; --red-dk: #044b87; --bg: #044b87; --panel: #ffffff; --line: #dcdfe4;
+    --text: #333740; --muted: #5d6470; --live: #16a34a; --wait: #d97706; --bad: #dc2626; --off: #7a828e;
+    font-family: Ubuntu, Helvetica, Arial, sans-serif;
+  }
+  body.batc header { background: linear-gradient(#1c9be6, #0b5ea8); height: 64px; }
+  body.batc header h1 { color: #fff; }
+  body.batc nav { background: #f2f2f2; border-radius: 6px; padding: 4px; }
+  body.batc nav button { color: #044b87; border-radius: 4px; font-weight: 700; text-transform: uppercase; font-size: 13px; }
+  body.batc nav button.on { background: linear-gradient(#1c9be6, #0b5ea8); color: #fff; }
+  body.batc .upd { color: #044b87; }
+  body.batc #repTabs a.on { color: #044b87; }
+  body.batc main { background: #f7f8fa; max-width: 1240px; padding: 24px 30px; }
+  body.batc .panel, body.batc .card { box-shadow: 0 1px 2px rgba(0,0,0,.06); }
+  body.batc h2 { color: #044b87; }
+  body.batc a { color: #0b91ea; }
+  body.batc .stats div, body.batc .bar { background: #eef1f5; }
+  body.batc button.b { background: #f2f2f2; border-color: #cfd4da; color: #044b87; }
+  body.batc button.b:hover { background: #e6eaef; }
+  body.batc button.go { background: linear-gradient(#1c9be6, #0b5ea8); border-color: #0b5ea8; color: #fff; }
+  body.batc input, body.batc select { background: #fff; border-color: #c9ced6; color: var(--text); }
+  body.batc input[readonly] { background: #f2f4f7; }
+  body.batc input::placeholder { color: #9aa1ab; }
+  body.batc pre.log { background: #f2f4f7; color: #333740; }
+  body.batc .badge.tuner { background: #044b87; }
+  body.batc .rxsum:hover { background: #f2f6fb; }
+  body.batc .badge.live { color: #fff; } body.batc .badge.waiting { color: #fff; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, "Segoe UI", sans-serif; }
   header { background: var(--red); display: flex; align-items: center; gap: 24px; padding: 0 24px; height: 56px; }
   header h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: .5px; }
@@ -103,6 +134,7 @@
 </style>
 </head>
 <body>
+<script>try { if (localStorage.getItem("lynxTheme") === "batc") document.body.classList.add("batc"); } catch (e) {}</script>
 <header>
   <h1>Lynx-Edge <span id="edgeLabel"></span></h1>
   <div id="repTabs"></div>
@@ -129,6 +161,7 @@
       <div class="grid">
         <div><label>Diagram label<input data-k="edge_label"></label></div>
         <div><label>Web port (restart to apply)<input data-k="http_port" type="number"></label></div>
+        <div><label>Colours<select data-k="theme" onchange="setTheme(this.value)"><option value="">Lynx (dark, red)</option><option value="batc">BATC (the BATC website's)</option></select></label></div>
         <div class="wide"><label>ffmpeg path (blank uses PATH)<input data-k="ffmpeg" placeholder="C:\ffmpeg\bin\ffmpeg.exe"></label></div>
         <div class="wide"><label>TSDuck tsp path (blank finds it)<input data-k="tsp" placeholder="C:\Program Files\TSDuck\bin\tsp.exe"></label></div>
         <div><label>Uplink budget Mb/s (0 = off)<input data-k="uplink_mbps" type="number" step="0.1" min="0"></label></div>
@@ -600,6 +633,7 @@ async function refresh() {
     const st = await api("/api/status");
     progs = st.programmes || [];
     $("#edgeLabel").textContent = st.edge_label || "";
+    if (!themeSet) setTheme(st.theme || "");
     drawDiagram(st);
     if (st.data) drawData(st.data);
     drawHub(st.hub);
@@ -859,6 +893,14 @@ function srText(kind, v) { return kind === "knucker" ? `${v} kHz BW` : `${v} kS/
 // ("RX1 438.021 G8YTZ", "... LOCKED" or "... search") and its tagged quality
 // block ($12,8.4 $85,-62 ...; Knucker: $SNR, $SSI %, $SQI %, $PER, $STD, $BW).
 // Only from a heartbeat heard in the last 10 s: nothing stale is shown.
+// The page's colours: "" (Lynx, dark) or "batc". Remembered in this browser
+// as well, so the next visit opens in them without a flash of the other.
+let themeSet = false;
+function setTheme(t) {
+  themeSet = true;
+  document.body.classList.toggle("batc", t === "batc");
+  try { localStorage.setItem("lynxTheme", t || ""); } catch (e) {}
+}
 function rxReception(r) {
   const h = rxLive[r.name];
   if (!h || !(h.heard_s >= 0 && h.heard_s <= 10)) return null;
