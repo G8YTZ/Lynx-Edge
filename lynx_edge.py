@@ -155,6 +155,13 @@ def validate_hub(h: dict) -> None:
         if int(st.get("max", 0) or 0) < 0:
             raise ValueError(f"Public viewing: viewer limit for {st.get('name')} can't be negative")
     rx_ports = {}
+    ctl = int(h.get("control_port", 0) or 0)
+    if ctl:
+        if not 1 <= ctl <= 65535:
+            raise ValueError("Remote receivers: control port must be 1 to 65535")
+        if ctl == int(h.get("port", 8890)):
+            raise ValueError("Remote receivers: the control port can't be the viewing port")
+        rx_ports[ctl] = "the control port"
     for rx in h.get("receivers", []):
         n = str(rx.get("name", ""))
         names.append(n)
@@ -164,7 +171,8 @@ def validate_hub(h: dict) -> None:
         if port == int(h.get("port", 8890)):
             raise ValueError(f"Remote receiver {n}: port {port} is the shared viewing port")
         if port in rx_ports:
-            raise ValueError(f"Remote receiver {n}: port {port} is already {rx_ports[port]}'s")
+            raise ValueError(f"Remote receiver {n}: port {port} is already {rx_ports[port]}"
+                             + ("" if rx_ports[port] == "the control port" else "'s"))
         rx_ports[port] = n
         pw = str(rx.get("passphrase", ""))
         if not 10 <= len(pw) <= 79 or not pw.isascii() or any(c.isspace() for c in pw):
@@ -965,6 +973,8 @@ def write_hub_conf(h: dict) -> None:
         lines.append(f"path {local} udp {HUB_UDP_PORT} max {int(h.get('local_max', 0) or 0)}")
     for st in h.get("streams", []):
         lines.append(f"path {st['name']} max {int(st.get('max', 0) or 0)}")
+    if int(h.get("control_port", 0) or 0):
+        lines.append(f"control {int(h['control_port'])}")
     for rx in h.get("receivers", []):
         lines.append(f"receiver {rx['name']} port {int(rx['port'])} passphrase {rx['passphrase']}"
                      f" max {int(rx.get('max', 0) or 0)}")
@@ -1069,7 +1079,9 @@ class Hub(Supervised):
                            (pub["addr"] if pub else
                             f"waiting for the receiver to call port {rx['port']}" if rx else "no source connected")),
                 "rx": {"port": int(rx["port"]), "label": rx.get("label", ""),
-                       "since": pub["since"] if pub else None} if rx else None,
+                       "since": pub["since"] if pub else None,
+                       "heard_s": p.get("rx_heard_s", -1), "status": p.get("rx_status", ""),
+                       "site": p.get("rx_site", ""), "managers": p.get("rx_managers", 0)} if rx else None,
                 "on_air": on_air, "in_kbps": round(self.in_kbps.get(n, 0.0), 1) if on_air else 0.0,
                 "max": (int(h.get("local_max", 0) or 0) if n == local else
                         int(rx.get("max", 0) or 0) if rx else

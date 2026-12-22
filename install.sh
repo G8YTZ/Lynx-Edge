@@ -191,7 +191,15 @@ net.core.rmem_max = 16777216
 net.core.rmem_default = 4194304
 net.core.wmem_max = 16777216
 SYSCTL
-sudo sysctl -q -p /etc/sysctl.d/90-lynx-edge.conf && ok "UDP buffers: up to 16 MB"
+sudo sysctl -q -p /etc/sysctl.d/90-lynx-edge.conf 2>/dev/null || true
+# Check what took, not what sysctl said: in a container (LXC, Docker) these
+# belong to the host and are refused, yet sysctl -p can still return 0.
+RMEM=$(cat /proc/sys/net/core/rmem_max 2>/dev/null || echo 0)
+if [ "$RMEM" -ge 16777216 ]; then
+    ok "UDP buffers: up to 16 MB"
+else
+    warn "UDP buffers stay at $((RMEM / 1024)) kB: this looks like a container, where the host sets them. Fine for a hub taking receivers and serving viewers; a box that re-encodes needs the host's net.core.rmem_max raised to 16777216."
+fi
 
 # ------------------------------------------------------------------ service
 step "Service"

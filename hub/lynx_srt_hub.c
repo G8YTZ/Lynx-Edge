@@ -27,6 +27,21 @@
  *                           own passphrase, from anywhere, and viewers read it
  *                           on the shared port as read:rx-g4xyz. Nothing else
  *                           can publish to that stream.
+ *   control 9930            the receivers' heartbeat and settings (UDP), so a
+ *                           Lynx receiver that manages one can reach it
+ *                           through the hub: neither end can be called.
+ *
+ * Control port, plain UDP, one message per datagram. The first line says
+ * what it is; the rest is passed on untouched:
+ *   LXH1 status NAME | LXH1 quality NAME   a receiver's heartbeat. Taken only
+ *        from the address that receiver's SRT (with its passphrase) comes
+ *        from, and passed to every subscriber with this line kept.
+ *   LXH1 sub NAME     a managing Lynx subscribing (again every few seconds:
+ *        a subscription lapses after 30 s). Answered "LXH1 ok NAME", or
+ *        "LXH1 no NAME" for a name the hub doesn't have.
+ *   LXH1 cfg NAME     from a subscriber: the rest goes to the receiver, from
+ *        this port, to the address its heartbeat came from. The receiver
+ *        checks the signature itself: the hub never holds that key.
  *
  * stdin:  reload | kick ID | block ID (an hour) | unblock (all) | quit
  * stderr: log lines, and once a second one line "@stats {json}"
@@ -56,6 +71,9 @@
 #define MAX_ALLOW 32
 #define MAX_RX    32                   /* remote receivers, each on its own port */
 #define PASS_LEN  80                   /* SRT passphrase: 10 to 79 characters */
+#define MAX_SUBS  4                    /* managing Lynx receivers per remote receiver */
+#define SUB_TTL   30                   /* seconds a subscription lasts unless renewed */
+#define LINE_LEN  96
 #define PAYLOAD   1316                 /* 7 TS packets, the SRT live default */
 #define NAME_LEN  33
 
@@ -90,13 +108,21 @@ typedef struct { uint32_t net, mask; } Allow;
 
 /* A remote receiver's own listener. The passphrase is set on the listener,
  * so every connection to it inherits it and SRT refuses any caller without it. */
+typedef struct { struct sockaddr_in addr; time_t seen; } Sub;
 typedef struct {
     int used;
     char name[NAME_LEN];
     int port;
     char pass[PASS_LEN];
     SRTSOCKET ls;
+    struct sockaddr_in ctl;            /* where its heartbeat comes from (through its NAT) */
+    time_t ctl_seen;
+    char rx_line[LINE_LEN];            /* its last "RX1 ..." and "SITE ..." lines, for the web page */
+    char site_line[LINE_LEN];
+    Sub subs[MAX_SUBS];
+    uint64_t ctl_in, ctl_out;          /* control datagrams in from it, and passed back to it */
 } Rx;
+static int ctl_fd = -1, cfg_control = 0;
 static Rx rxs[MAX_RX];
 
 static Path paths[MAX_PATHS];
@@ -202,6 +228,7 @@ static void drop_path(int p)
 
 typedef struct { char name[NAME_LEN]; int port; char pass[PASS_LEN]; } RxWant;
 static void sync_receivers(const RxWant *want, int n, int shared_port);
+static void open_control(int port);
 
 /* Read the config file. On a reload, streams that remain keep their viewers. */
 static int load_config(int first)
@@ -214,7 +241,7 @@ static int load_config(int first)
     struct { char name[NAME_LEN]; int max, udp, rx; } want[MAX_PATHS];
     RxWant want_rx[MAX_RX];
     int n_want = 0, n_want_rx = 0;
-    int port = 8890, latency = 500, maxv = 0;
+    int port = 8890, latency = 500, maxv = 0, control = 0;
     char def[NAME_LEN] = "";
     Allow al[MAX_ALLOW];
     int n_al = 0;
@@ -232,6 +259,8 @@ static int load_config(int first)
             latency = atoi(tok[1]);
         else if (!strcmp(tok[0], "max_viewers") && nt > 1)
             maxv = atoi(tok[1]);
+        else if (!strcmp(tok[0], "control") && nt > 1)
+            control = atoi(tok[1]);
         else if (!strcmp(tok[0], "default") && nt > 1 && valid_name(tok[1]))
             snprintf(def, sizeof def, "%s", tok[1]);
         else if (!strcmp(tok[0], "allow") && nt > 1 && n_al < MAX_ALLOW) {
@@ -347,6 +376,7 @@ static int load_config(int first)
         }
     }
     sync_receivers(want_rx, n_want_rx, port);
+    open_control(control);
     return 0;
 }
 
@@ -754,6 +784,158 @@ static void sync_receivers(const RxWant *want, int n, int shared_port)
     }
 }
 
+/* ------------------------------------------------------------ control */
+
+static void open_control(int port)
+{
+    if (port == cfg_control && (port == 0 || ctl_fd >= 0))
+        return;
+    if (ctl_fd >= 0) {
+        srt_epoll_remove_ssock(eid, ctl_fd);
+        close(ctl_fd);
+        ctl_fd = -1;
+    }
+    cfg_control = port;
+    if (port <= 0)
+        return;
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&a, sizeof a) < 0) {
+        logf_("cannot use control port %d: %s", port, strerror(errno));
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    int ev = SRT_EPOLL_IN;
+    srt_epoll_add_ssock(eid, fd, &ev);
+    ctl_fd = fd;
+    logf_("receivers' control on :%d (UDP)", port);
+}
+
+static int find_rx(const char *name)
+{
+    for (int r = 0; r < MAX_RX; r++)
+        if (rxs[r].used && !strcmp(rxs[r].name, name))
+            return r;
+    return -1;
+}
+
+/* Keep a line for the web page: printable, no quotes or backslashes, so it
+ * goes into the JSON as it is. */
+static void keep_line(char *dst, const char *src, size_t n)
+{
+    size_t i = 0;
+    for (; src[i] && src[i] != '\n' && src[i] != '\r' && i < LINE_LEN - 1 && i < n; i++)
+        dst[i] = (src[i] >= 32 && src[i] < 127 && src[i] != '"' && src[i] != '\\') ? src[i] : '?';
+    dst[i] = 0;
+}
+
+static void ctl_send(const void *buf, size_t len, const struct sockaddr_in *to)
+{
+    sendto(ctl_fd, buf, len, 0, (const struct sockaddr *)to, sizeof *to);
+}
+
+static void read_control(void)
+{
+    char buf[4097];
+    for (int round = 0; round < 256; round++) {
+        struct sockaddr_in from;
+        socklen_t fl = sizeof from;
+        ssize_t n = recvfrom(ctl_fd, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &fl);
+        if (n <= 0)
+            return;
+        buf[n] = 0;
+        char *nl = memchr(buf, '\n', (size_t)n);
+        size_t hl = nl ? (size_t)(nl - buf) : (size_t)n;
+        char head[128], kind[16], name[NAME_LEN + 8];
+        if (hl >= sizeof head)
+            continue;
+        memcpy(head, buf, hl);
+        head[hl] = 0;
+        if (sscanf(head, "LXH1 %15s %40s", kind, name) != 2)
+            continue;
+        int r = valid_name(name) ? find_rx(name) : -1;
+        Rx *x = r >= 0 ? &rxs[r] : NULL;
+        time_t now = time(NULL);
+        char who[64];
+        addr_str((struct sockaddr *)&from, who, sizeof who);
+
+        if (!strcmp(kind, "status") || !strcmp(kind, "quality")) {
+            /* Only from where its SRT comes from: that connection proved the passphrase. */
+            int p = x ? find_path(x->name) : -1;
+            int c = p >= 0 ? paths[p].publisher : -1;
+            if (c < 0 || conns[c].ip != from.sin_addr.s_addr) {
+                if (should_log(from.sin_addr.s_addr, 3001))
+                    logf_("ignored %s's heartbeat from %s: not where that receiver's SRT comes from", name, who);
+                continue;
+            }
+            if (x->ctl.sin_port != from.sin_port || x->ctl.sin_addr.s_addr != from.sin_addr.s_addr) {
+                if (!x->ctl_seen || now - x->ctl_seen > 10)
+                    logf_("receiver %s: heartbeat from %s", x->name, who);
+            }
+            x->ctl = from;
+            x->ctl_seen = now;
+            x->ctl_in++;
+            if (!strcmp(kind, "status")) {
+                for (char *l = nl; l && *l; l = strchr(l + 1, '\n')) {
+                    char *t = l + 1;
+                    if (!strncmp(t, "RX1 ", 4))
+                        keep_line(x->rx_line, t, LINE_LEN);
+                    else if (!strncmp(t, "SITE ", 5))
+                        keep_line(x->site_line, t, LINE_LEN);
+                }
+            }
+            for (int i = 0; i < MAX_SUBS; i++)
+                if (x->subs[i].seen && now - x->subs[i].seen <= SUB_TTL)
+                    ctl_send(buf, (size_t)n, &x->subs[i].addr);
+        } else if (!strcmp(kind, "sub")) {
+            char reply[80];
+            int len = snprintf(reply, sizeof reply, "LXH1 %s %s\n", x ? "ok" : "no", valid_name(name) ? name : "?");
+            if (!x) {
+                if (should_log(from.sin_addr.s_addr, 3002))
+                    logf_("refused %s subscribing to %s: no such receiver", who, name);
+                ctl_send(reply, (size_t)len, &from);
+                continue;
+            }
+            int slot = -1, oldest = 0;
+            for (int i = 0; i < MAX_SUBS; i++) {
+                Sub *s = &x->subs[i];
+                if (s->seen && s->addr.sin_addr.s_addr == from.sin_addr.s_addr && s->addr.sin_port == from.sin_port) {
+                    slot = i;
+                    break;
+                }
+                if (slot < 0 && (!s->seen || now - s->seen > SUB_TTL))
+                    slot = i;
+                if (s->seen < x->subs[oldest].seen)
+                    oldest = i;
+            }
+            if (slot < 0)
+                slot = oldest;             /* full: the longest-silent one goes */
+            if (!x->subs[slot].seen || now - x->subs[slot].seen > SUB_TTL ||
+                x->subs[slot].addr.sin_port != from.sin_port || x->subs[slot].addr.sin_addr.s_addr != from.sin_addr.s_addr)
+                logf_("receiver %s: managed from %s", x->name, who);
+            x->subs[slot].addr = from;
+            x->subs[slot].seen = now;
+            ctl_send(reply, (size_t)len, &from);
+        } else if (!strcmp(kind, "cfg") && x && nl) {
+            int ok = 0;
+            for (int i = 0; i < MAX_SUBS; i++)
+                if (x->subs[i].seen && now - x->subs[i].seen <= SUB_TTL &&
+                    x->subs[i].addr.sin_addr.s_addr == from.sin_addr.s_addr && x->subs[i].addr.sin_port == from.sin_port)
+                    ok = 1;
+            if (!ok || !x->ctl_seen || now - x->ctl_seen > 60)
+                continue;                  /* not subscribed, or the receiver isn't there to take it */
+            ctl_send(nl + 1, (size_t)(n - (nl + 1 - buf)), &x->ctl);
+            x->ctl_out++;
+            logf_("receiver %s: settings or a command from %s passed on", x->name, who);
+        }
+    }
+}
+
 /* ------------------------------------------------------------ relay */
 
 static void relay(int p, const char *buf, int len)
@@ -890,12 +1072,17 @@ static void stats(void)
     for (int p = 0; p < MAX_PATHS; p++) {
         if (!paths[p].used)
             continue;
-        int rx_port = 0;
-        for (int r = 0; r < MAX_RX; r++)
-            if (rxs[r].used && !strcmp(rxs[r].name, paths[p].name))
-                rx_port = rxs[r].port;
-        PUT("%s{\"name\":\"%s\",\"max\":%d,\"local\":%s,\"rx_port\":%d,\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
-            first ? "" : ",", paths[p].name, paths[p].max, paths[p].udp_port ? "true" : "false", rx_port,
+        int r = find_rx(paths[p].name), nsub = 0;
+        Rx *x = r >= 0 ? &rxs[r] : NULL;
+        if (x)
+            for (int i = 0; i < MAX_SUBS; i++)
+                if (x->subs[i].seen && now - x->subs[i].seen <= SUB_TTL)
+                    nsub++;
+        PUT("%s{\"name\":\"%s\",\"max\":%d,\"local\":%s,\"rx_port\":%d,"
+            "\"rx_heard_s\":%ld,\"rx_status\":\"%s\",\"rx_site\":\"%s\",\"rx_managers\":%d,"
+            "\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
+            first ? "" : ",", paths[p].name, paths[p].max, paths[p].udp_port ? "true" : "false", x ? x->port : 0,
+            x && x->ctl_seen ? (long)(now - x->ctl_seen) : -1L, x ? x->rx_line : "", x ? x->site_line : "", nsub,
             (unsigned long long)paths[p].bytes_in,
             paths[p].last_data ? (long)(now - paths[p].last_data) : -1L);
         first = 0;
@@ -958,9 +1145,9 @@ int main(int argc, char **argv)
 
     time_t last_stats = 0;
     while (!stopping) {
-        SRTSOCKET rd[MAX_CONNS + 1], wr[MAX_CONNS + 1];
-        SYSSOCKET lrd[MAX_PATHS + 1];
-        int nrd = MAX_CONNS + 1, nwr = MAX_CONNS + 1, nlrd = MAX_PATHS + 1;
+        SRTSOCKET rd[MAX_CONNS + MAX_RX + 1], wr[MAX_CONNS + MAX_RX + 1];
+        SYSSOCKET lrd[MAX_PATHS + 2];        /* local feeds, stdin, the control port */
+        int nrd = MAX_CONNS + MAX_RX + 1, nwr = MAX_CONNS + MAX_RX + 1, nlrd = MAX_PATHS + 2;
         int r = srt_epoll_wait(eid, rd, &nrd, wr, &nwr, 200, lrd, &nlrd, NULL, NULL);
         pthread_mutex_lock(&mu);
         if (r > 0) {
@@ -986,6 +1173,10 @@ int main(int argc, char **argv)
             for (int i = 0; i < nlrd; i++) {
                 if (lrd[i] == 0) {
                     read_stdin();
+                    continue;
+                }
+                if (ctl_fd >= 0 && lrd[i] == ctl_fd) {
+                    read_control();
                     continue;
                 }
                 for (int p = 0; p < MAX_PATHS; p++)

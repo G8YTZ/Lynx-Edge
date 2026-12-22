@@ -156,6 +156,8 @@
       <div id="rxCfgWrap">
         <div class="outhead" style="margin-top:16px"><h3>Remote receivers</h3>
           <button class="b" onclick="addRx()">+ Receiver</button></div>
+        <div class="grid" style="margin-bottom:10px"><div><label>Control port (UDP, 0 = off)<input data-k="hub.control_port" type="number" min="0" max="65535"></label></div>
+          <div class="wide hint" style="align-self:end">Heartbeat and settings for every receiver, so the Lynx that manages one can reach it through this box. Forward it too.</div></div>
         <div id="rxCfg"></div>
         <p class="hint">A remote receiver calls this box on a port of its own with its own passphrase, from anywhere: nothing needs opening where it lives. Viewers then watch it on the shared port as <code>read:NAME</code>, and nothing else can send to that stream. Forward each receiver's port (UDP) to this box as well.</p>
       </div>
@@ -362,7 +364,12 @@ function drawHub(pv) {
       <span class="badge ${s.on_air ? "live" : "waiting"}">${s.on_air ? "on air" : "no signal"}</span>
       <span class="meta" style="margin:0">${esc(s.source)}${s.on_air ? " · " + fmtK(s.in_kbps) + " in" : ""} · ${s.viewers.length}${cap} watching</span></h3>
       <div class="url"><input readonly value="${esc(s.url)}" onclick="this.select()"><button class="b" onclick="copyUrl(this)">Copy</button></div>`;
-    if (s.rx) h += `<div class="meta">Remote receiver${s.rx.label ? " " + esc(s.rx.label) : ""}: calls port <b>${s.rx.port}</b> with its passphrase${s.rx.since != null ? ", connected " + fmtAge(s.rx.since) : ""}</div>`;
+    if (s.rx) {
+      const r = s.rx, heard = r.heard_s >= 0 && r.heard_s <= 10;
+      h += `<div class="meta">Remote receiver${r.label ? " " + esc(r.label) : ""}: calls port <b>${r.port}</b> with its passphrase${r.since != null ? ", connected " + fmtAge(r.since) : ""}</div>`;
+      h += `<div class="meta">${heard ? `Heartbeat: <b>${esc(r.status.replace(/^RX1 /, ""))}</b>${r.site ? " · " + esc(r.site.replace(/^SITE /, "")) : ""}`
+        : r.heard_s < 0 ? "No heartbeat yet" : `No heartbeat for ${fmtAge(r.heard_s)}`} · managed from ${r.managers} Lynx${r.managers === 1 ? "" : "es"}</div>`;
+    }
     else if (!s.local) h += `<div class="meta">Sent in from another repeater as a caller to port ${pv.port}, stream ID <b>${esc(s.publish_id)}</b></div>`;
     if (s.viewers.length) {
       h += `<div style="overflow-x:auto"><table class="viewers"><tr><th>Viewer</th><th>Watching</th><th>Rate</th><th class="hidesm">Round trip</th>
@@ -510,7 +517,7 @@ async function loadCfg() {
   cfg = await api("/api/config");
   cfg.snmp = Object.assign({enabled: false, port: 161, community: "public"}, cfg.snmp || {});
   cfg.hub = Object.assign({enabled: false, port: 8890, latency_ms: 500, max_viewers: 20, public_host: "",
-    local_stream: "", local_max: 0, streams: [], receivers: [], publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
+    local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
   $("#hubStreams").value = cfg.hub.streams.map(x => x.max ? `${x.name}:${x.max}` : x.name).join(", ");
   $("#hubAllow").value = cfg.hub.publish_allow.join(", ");
   document.querySelectorAll("#config [data-k]").forEach(el => {
@@ -631,7 +638,7 @@ function collectRx() {
 }
 function addRx() {
   collect();
-  const used = new Set([cfg.hub.port, ...cfg.hub.receivers.map(r => r.port)]);
+  const used = new Set([cfg.hub.port, cfg.hub.control_port, ...cfg.hub.receivers.map(r => r.port)]);
   let port = cfg.hub.port + 1;
   while (used.has(port)) port++;
   cfg.hub.receivers.push({name: "rx-" + (cfg.hub.receivers.length + 1), label: "", port, passphrase: newPassphrase(), max: 0});
