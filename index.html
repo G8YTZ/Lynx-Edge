@@ -39,12 +39,15 @@
   .badge.live { background: var(--live); color: #04210f; } .badge.waiting { background: var(--wait); color: #2a1900; }
   .badge.retrying { background: var(--bad); }
   .wrow { display: grid; grid-template-columns: 128px minmax(150px, 1fr) minmax(150px, 1fr) auto; gap: 6px; align-items: center; margin: 6px 0 0; }
-  .rxsum { display: grid; grid-template-columns: 16px minmax(110px, 1fr) minmax(100px, 1.2fr) 128px minmax(150px, 1.2fr) minmax(140px, 1.2fr) minmax(120px, 1fr);
+  .rxsum { display: grid; grid-template-columns: 16px minmax(90px, .9fr) minmax(80px, .8fr) 128px 128px minmax(200px, 1.7fr) minmax(120px, 1fr) minmax(110px, 1fr) minmax(90px, .8fr);
     gap: 10px; align-items: center; padding: 10px 6px; border-top: 1px solid var(--line); cursor: pointer; }
   .rxsum:hover { background: rgba(255,255,255,.03); }
   .rxsum .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rxdetail { margin: 4px 0 14px 22px; }
-  @media (max-width: 760px) { .rxsum { grid-template-columns: 16px 1fr 128px; } .rxsum .hint { display: none; } }
+  @media (max-width: 760px) { .rxsum { grid-template-columns: 16px 1fr 128px; } .rxsum .hint, .rxsum .tbadge { display: none; } }
+  .badge.tuner { background: #3a4a63; }
+  .rxfig { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 14px; margin: 2px 0 6px; }
+  .rxfig div { font-size: 13px; color: var(--muted); } .rxfig b { color: var(--text); font-weight: 600; }
   .wpsk { display: flex; gap: 4px; align-items: center; min-width: 0; }
   .wpsk input { flex: 1; min-width: 0; }
   .b.eye { padding: 6px 8px; flex: none; }
@@ -813,6 +816,7 @@ function drawRxCfg() {
       <div style="align-self:end"><button class="b" onclick="newRxPass(${i})">New passphrase</button>
         <button class="b" onclick="delRx(${i})">Delete</button></div>
       <div class="wide hint" id="rxhint-${i}">${rxHint(r)}</div>
+      <div class="wide" id="rxrc-${i}">${rxRecDetail(r)}</div>
       <div class="wide"><label style="display:flex;align-items:center;gap:6px;text-transform:none;font-size:14px;color:var(--text)">
         <input type="checkbox" ${r.hub_key ? "checked" : ""} onchange="rxManage(${i}, this.checked)" style="width:auto;margin:0"> Manage it from here (tuning, name, Update)</label></div>
       ${r.hub_key ? `
@@ -851,6 +855,57 @@ function srField(kind, attrs, value) {
   return `<div><label>${label}<input ${attrs} type="number" min="${k ? 125 : 25}" max="${k ? 8000 : 27500}" value="${value || ""}" placeholder="${k ? "e.g. 333" : "e.g. 1000"}"></label></div>`;
 }
 function srText(kind, v) { return kind === "knucker" ? `${v} kHz BW` : `${v} kS/s`; }
+// What a receiver is receiving now, from its last heartbeat: the RX1 line
+// ("RX1 438.021 G8YTZ", "... LOCKED" or "... search") and its tagged quality
+// block ($12,8.4 $85,-62 ...; Knucker: $SNR, $SSI %, $SQI %, $PER, $STD, $BW).
+// Only from a heartbeat heard in the last 10 s: nothing stale is shown.
+function rxReception(r) {
+  const h = rxLive[r.name];
+  if (!h || !(h.heard_s >= 0 && h.heard_s <= 10)) return null;
+  const st = String(h.status || "").trim().split(/\s+/);
+  const word = st[2] || "", locked = !!word && !["search", "lost", "header"].includes(word.toLowerCase());
+  const q = {};
+  let last = null;
+  for (const t of String(h.quality || "").trim().split(/\s+/)) {
+    const m = t.match(/^\$([A-Za-z0-9]+),(.*)$/);
+    if (m) { last = m[1]; q[last] = m[2]; } else if (last && t) q[last] += " " + t;   // a name with spaces
+  }
+  for (const k of ["14", "13"]) if (q[k]) q[k] = q[k].replace(/_/g, " ");
+  return {locked, call: locked && word !== "LOCKED" ? word : "", mhz: st[1] || "", q,
+          kind: rxTuner(r) || (q.SSI != null || q.SNR != null ? "knucker" : "")};
+}
+function rxRecLine(rc) {
+  if (!rc) return "";
+  const q = rc.q, lvl = q["85"] != null ? `${q["85"]} dBm` : q.SSI != null ? `level ${q.SSI}%` : "";
+  if (!rc.locked) return ["no lock", lvl].filter(Boolean).join(" · ");
+  const qual = q["12"] != null ? `MER ${q["12"]} dB` : q.SNR != null ? `SNR ${q.SNR} dB` : "";
+  return [rc.call || q["14"] || "locked", qual, lvl].filter(Boolean).join(" · ");
+}
+function rxRecDetail(r) {
+  const rc = rxReception(r), h = rxLive[r.name];
+  if (!rc) return `<div class="hint">Reception: ${!h || h.heard_s < 0 ? "not heard from yet" : `no heartbeat for ${fmtAge(h.heard_s)}, so no figures`}.</div>`;
+  const q = rc.q, f = [];
+  const add = (label, v) => { if (v != null && v !== "") f.push(`<div>${label} <b>${esc(String(v))}</b></div>`); };
+  add("State", rc.locked ? "locked" : "searching (no lock)");
+  add("Frequency", rc.mhz ? `${rc.mhz} MHz` : "");
+  add("Callsign", rc.call);
+  add("Service", q["14"]);
+  add("Provider", q["13"]);
+  add("Standard", q.STD);
+  add("Mode", q["18"]);
+  add("Symbol rate", q["9"] != null ? `${q["9"]} kS/s` : "");
+  add("Bandwidth", q.BW != null ? `${q.BW} kHz` : "");
+  add("MER", q["12"] != null ? `${q["12"]} dB` : "");
+  add("Margin (D)", q["30"] != null ? `${q["30"]} dB` : "");
+  add("SNR", q.SNR != null ? `${q.SNR} dB` : "");
+  add("Signal quality", q.SQI != null ? `${q.SQI}%` : "");
+  add("Packet errors", q.PER);
+  add("Level", q["85"] != null ? `${q["85"]} dBm` : q.SSI != null ? `${q.SSI}%` : "");
+  add("AGC1 / AGC2", q["26"] != null || q["27"] != null ? `${q["26"] ?? "-"} / ${q["27"] ?? "-"}` : "");
+  add("Video", q["31"]);
+  add("Audio", q["34"]);
+  return `<div class="hint" style="margin-bottom:2px">Reception now${TUNER_NAMES[rc.kind] ? " (" + TUNER_NAMES[rc.kind] + ")" : ""}:</div><div class="rxfig">${f.join("")}</div>`;
+}
 function rxSummary(r, i) {
   const h = rxLive[r.name], m = r.manage || {}, heard = h && h.heard_s >= 0 && h.heard_s <= 30;
   const air = rxAir[r.name];
@@ -859,7 +914,8 @@ function rxSummary(r, i) {
   return `<span class="chev">${rxOpen.has(i) ? "▾" : "▸"}</span><b>${esc(r.name || "(new)")}</b>` +
     `<span class="hint">${esc([r.owner, m.name, m.locator].filter(Boolean).join(" · ") || r.label || "")}</span>` +
     `<span class="badge ${st[0]} wbadge">${st[1]}</span>` +
-    `<span class="hint">${rxTuner(r) ? TUNER_NAMES[rxTuner(r)] : ""}</span>` +
+    `<span class="badge tuner wbadge tbadge"${rxTuner(r) ? "" : ' style="visibility:hidden"'}>${rxTuner(r) ? TUNER_NAMES[rxTuner(r)] : "-"}</span>` +
+    `<span class="hint">${rxRecLine(rxReception(r))}</span>` +
     `<span class="hint">${m.freq_khz ? `${(m.freq_khz / 1000).toFixed(3)} MHz · ${srText(rxTuner(r), m.sr)}` : r.hub_key ? "tuning not set" : "not managed here"}</span>` +
     `<span class="hint">${wf && wf.now ? `Wi-Fi ${esc(wf.now)}${wf.seen && wf.seen[wf.now] != null ? ` ${wf.seen[wf.now]} dBm` : ""}` : ""}</span>` +
     `<span class="hint">${h && rxRunning(h) ? "version " + esc(rxRunning(h)) + (h.latest && h.latest.sha && h.latest.sha !== rxRunning(h) ? " (newer: " + esc(h.latest.sha) + ")" : "") : ""}</span>`;
@@ -1128,6 +1184,8 @@ function drawWifiStates() {
   cfg.hub.receivers.forEach((r, i) => {
     const o = document.getElementById(`wifiother-${i}`), h = wifiOther(r, i);
     if (o && o.dataset.h !== h) { o.innerHTML = h; o.dataset.h = h; }
+    const rc = document.getElementById(`rxrc-${i}`), rch = rxRecDetail(r);
+    if (rc && rc.dataset.h !== rch) { rc.innerHTML = rch; rc.dataset.h = rch; }
     const sw = document.getElementById(`rxsw-${i}`), swh = rxSoftware(r.name, rxLive[r.name]);
     if (sw && sw.dataset.h !== swh) { sw.innerHTML = swh; sw.dataset.h = swh; }
     const wl = document.getElementById(`wifilast-${i}`), wlh = wifiLast(rxLive[r.name]);
