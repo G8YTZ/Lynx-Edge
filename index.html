@@ -806,6 +806,15 @@ function applyWifi(i, j) {
   r.manage.wifi_use = {ssid: w.ssid, at: Math.floor(Date.now() / 1000)};
   saveCfg();
 }
+function testWifi(i, ssid) {
+  const r = cfg.hub.receivers[i];
+  if (rxLive[r.name] && rxLive[r.name].wifi && rxLive[r.name].wifi.now === ssid) { setMsg(`${r.name} is on ${ssid} now: nothing to test`, "ok"); return; }
+  if (!confirm(`Test ${ssid} on ${r.name}? It joins ${ssid}, checks it reaches this hub, then goes back to the network it's on. ` +
+               `The picture drops while it runs, for up to about 3 minutes.`)) return;
+  collect();
+  r.manage.wifi_test = {ssid, at: Math.floor(Date.now() / 1000)};
+  saveCfg();
+}
 function useWifi(i, ssid) {
   if (!confirm(`Switch ${cfg.hub.receivers[i].name} to ${ssid} now? If it can't reach this hub from there, it comes back by itself within about 3 minutes.`)) return;
   collect();
@@ -824,8 +833,15 @@ function wifiState(r, w) {
 // word and colour both; Unknown when the receiver isn't reporting scans.
 function wifiBadge(h, ssid) {
   const wf = h && h.wifi;
+  // Available means in range AND joined with the saved password (Justin):
+  // in range but never joined is Not tested; refused for its password is
+  // Password failed, whether in range or not.
+  // Reaching the hub on it means it joined with its password too.
+  const auth = wf && wf.auth ? (wf.auth[ssid] || ((wf.proven || {})[ssid] ? "ok" : undefined)) : undefined;
   const [cls, word] = !wf ? ["", "Unknown"] : wf.now === ssid ? ["live", "In use"]
-    : wf.seen == null ? ["", "Unknown"] : wf.seen[ssid] != null ? ["waiting", "Available"] : ["retrying", "Unavailable"];
+    : auth === "failed" ? ["retrying", "Password failed"]
+    : wf.seen == null ? ["", "Unknown"] : wf.seen[ssid] == null ? ["retrying", "Unavailable"]
+    : wf.auth == null ? ["waiting", "In range"] : auth === "ok" ? ["waiting", "Available"] : ["", "Not tested"];
   return `<span class="badge ${cls}" style="white-space:nowrap;min-width:84px;text-align:center">${word}</span>`;
 }
 function wifiWords(wf, ssid, known) {
@@ -833,7 +849,10 @@ function wifiWords(wf, ssid, known) {
   const range = sig == null ? "" : ` · ${sig} dBm`;
   const p = wf.proven ? wf.proven[ssid] : undefined;
   const proven = wf.proven == null ? "" : p ? ` · reached the hub ${fmtDur(p)} unbroken` : " · not proven yet";
-  return known + range + proven;
+  const t = wf.tests ? wf.tests[ssid] : undefined;
+  const test = !t ? "" : " · last test: " + ({hub: "joined and reached the hub", nohub: "joined, but didn't reach the hub",
+    password: "password refused", nojoin: "couldn't join", missing: "not on the receiver"}[t] || t);
+  return known + range + proven + test;
 }
 function fmtDur(s) { return s >= 86400 ? `${Math.floor(s / 86400)} d` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} m` : `${Math.floor(s / 60)} min`; }
 // Justin's rule: a network can only go if what's left includes one that has
@@ -868,7 +887,7 @@ function wifiOther(r, i) {
   return h.wifi.have.filter(n => !mine.includes(n)).map(n => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
     ${wifiBadge(h, n)}
     <input readonly value="${esc(n)}" style="flex:1"><span class="hint" style="white-space:nowrap">${wifiWords(h.wifi, n, "on the receiver")} · set up on the receiver itself</span>${prefBox(i, n)}
-    ${h.wifi.now === n ? "" : `<button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Use now</button>`}
+    ${h.wifi.now === n ? "" : `<button class="b" onclick="testWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Test</button><button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Use now</button>`}
     ${(r.manage.wifi_remove || []).includes(n)
       ? `<span class="hint">${h.wifi.kept.includes(n) ? "the receiver kept it: none other proven for an hour" : "being removed…"}</span>`
       : `<button class="b" ${removeBlock(r, n) ? "disabled" : ""} title="${esc(removeBlock(r, n))}" onclick="delOther(${i},'${esc(n).replace(/'/g, "\\'")}')">Remove</button>`}</div>
@@ -907,7 +926,7 @@ function wifiRows(r, i) {
       <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)">
       <input data-w="${i}:${j}:psk" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
       ${w._new ? `<button class="b go" onclick="applyWifi(${i},${j})">Apply</button><button class="b" onclick="delWifi(${i},${j})">Cancel</button>`
-        : `<span class="hint" id="wifist-${i}-${j}" style="white-space:nowrap">${wifiState(r, w)}</span>${prefBox(i, w.ssid)}<button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" id="wifidel-${i}-${j}" onclick="delWifi(${i},${j},true)">Remove</button>`}</div>
+        : `<span class="hint" id="wifist-${i}-${j}" style="white-space:nowrap">${wifiState(r, w)}</span>${prefBox(i, w.ssid)}<button class="b" onclick="testWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Test</button><button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" id="wifidel-${i}-${j}" onclick="delWifi(${i},${j},true)">Remove</button>`}</div>
       <div class="hint" id="wifiwhy-${i}-${j}" style="margin:-2px 0 4px"></div>`).join("")}
     <div id="wifiother-${i}">${wifiOther(r, i)}</div>
     <button class="b" onclick="addWifi(${i})">+ Wi-Fi network</button>
