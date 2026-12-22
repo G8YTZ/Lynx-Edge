@@ -618,7 +618,6 @@ function newPassphrase() {
 }
 function drawRxCfg() {
   const rxs = cfg.hub.receivers;
-  const host = cfg.hub.public_host || "THIS-ADDRESS";
   $("#rxCfg").innerHTML = rxs.length ? rxs.map((r, i) => `<div class="grid" style="margin-bottom:6px;${i ? "border-top:1px solid var(--line);padding-top:12px" : ""}">
       <div><label>Stream name<input data-rx="${i}" data-f="name" value="${esc(r.name)}" placeholder="e.g. rx-g4xyz"></label></div>
       <div><label>Owner or place<input data-rx="${i}" data-f="label" value="${esc(r.label || "")}" placeholder="e.g. G4XYZ Crowborough"></label></div>
@@ -627,9 +626,27 @@ function drawRxCfg() {
       <div><label>Viewer limit (0 = none)<input data-rx="${i}" data-f="max" type="number" min="0" value="${r.max || 0}"></label></div>
       <div style="align-self:end"><button class="b" onclick="newRxPass(${i})">New passphrase</button>
         <button class="b" onclick="delRx(${i})">Delete</button></div>
-      <div class="wide hint">The receiver calls <code>srt://${esc(host)}:${r.port}?passphrase=${esc(r.passphrase)}</code> · viewers open <code>srt://${esc(host)}:${cfg.hub.port}?streamid=read:${esc(r.name)}</code></div>
+      <div class="wide hint" id="rxhint-${i}">${rxHint(r)}</div>
     </div>`).join("") : `<div class="none">No remote receivers.</div>`;
 }
+function rxHint(r) {
+  const host = esc(cfg.hub.public_host || "THIS-ADDRESS");
+  return `The receiver calls <code>srt://${host}:${esc(String(r.port))}?passphrase=${esc(r.passphrase)}</code>` +
+    ` · viewers open <code>srt://${host}:${esc(String(cfg.hub.port))}?streamid=read:${esc(r.name)}</code>` +
+    (cfg.hub.enabled ? "" : ` · <b style="color:var(--wait)">Public viewing is Off: nothing is listening for it yet</b>`);
+}
+// Keep each row's addresses in step with what's typed, before any save.
+document.addEventListener("input", e => {
+  if (!e.target.closest || !e.target.closest("#rxCfg, #pvCfgGrid")) return;
+  collectRx();
+  const en = document.querySelector('[data-k="hub.enabled"]'), port = document.querySelector('[data-k="hub.port"]'),
+        host = document.querySelector('[data-k="hub.public_host"]');
+  if (en) cfg.hub.enabled = en.value === "true";
+  if (port) cfg.hub.port = Number(port.value);
+  if (host) cfg.hub.public_host = host.value.trim();
+  cfg.hub.receivers.forEach((r, i) => { const h = document.getElementById("rxhint-" + i); if (h) h.innerHTML = rxHint(r); });
+});
+document.addEventListener("change", e => { if (e.target.dataset && e.target.dataset.k === "hub.enabled") e.target.dispatchEvent(new Event("input", {bubbles: true})); });
 function collectRx() {
   document.querySelectorAll("#rxCfg [data-rx]").forEach(el => {
     const r = cfg.hub.receivers[+el.dataset.rx];
@@ -672,7 +689,12 @@ async function saveCfg() {
   collect();
   try {
     await api("/api/config", {method: "POST", body: JSON.stringify(cfg)});
-    setMsg("Saved and applied", "ok");
+    // Receivers need the hub: saying "applied" while it's off would hide that
+    // nothing is listening for them (BATC box, 22 Dec 2026).
+    if (!cfg.hub.enabled && (cfg.hub.receivers.length || cfg.hub.control_port))
+      setMsg("Saved, but Public viewing is Off: the receivers' ports aren't open until it's On", "err");
+    else setMsg("Saved and applied", "ok");
+    drawRxCfg();
     refresh();
   } catch (e) { setMsg(e.message, "err"); }
 }
