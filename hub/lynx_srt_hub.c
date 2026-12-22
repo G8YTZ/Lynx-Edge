@@ -22,6 +22,11 @@
  *   path gb3jt udp 10100 max 20
  *   path gb3oo max 10       a repeater's limit covers its programme streams
  *                           too (gb3oo-1, gb3oo-2): they count together
+ *   receiver rx-g4xyz port 9901 passphrase SECRET max 5
+ *                           a remote receiver: it calls its own port with its
+ *                           own passphrase, from anywhere, and viewers read it
+ *                           on the shared port as read:rx-g4xyz. Nothing else
+ *                           can publish to that stream.
  *
  * stdin:  reload | kick ID | block ID (an hour) | unblock (all) | quit
  * stderr: log lines, and once a second one line "@stats {json}"
@@ -49,6 +54,8 @@
 #define MAX_PATHS 32
 #define MAX_CONNS 512
 #define MAX_ALLOW 32
+#define MAX_RX    32                   /* remote receivers, each on its own port */
+#define PASS_LEN  80                   /* SRT passphrase: 10 to 79 characters */
 #define PAYLOAD   1316                 /* 7 TS packets, the SRT live default */
 #define NAME_LEN  33
 
@@ -61,6 +68,7 @@ typedef struct {
     int udp_port;                      /* 0: fed by an SRT publisher */
     int udp_fd;
     int publisher;                     /* conn index, or -1 */
+    int rx;                            /* a remote receiver's stream: published only on its own port */
     time_t last_data;
     uint64_t bytes_in;
 } Path;
@@ -79,6 +87,17 @@ typedef struct {
 } Conn;
 
 typedef struct { uint32_t net, mask; } Allow;
+
+/* A remote receiver's own listener. The passphrase is set on the listener,
+ * so every connection to it inherits it and SRT refuses any caller without it. */
+typedef struct {
+    int used;
+    char name[NAME_LEN];
+    int port;
+    char pass[PASS_LEN];
+    SRTSOCKET ls;
+} Rx;
+static Rx rxs[MAX_RX];
 
 static Path paths[MAX_PATHS];
 static Conn conns[MAX_CONNS];
@@ -181,6 +200,9 @@ static void drop_path(int p)
     paths[p].used = 0;
 }
 
+typedef struct { char name[NAME_LEN]; int port; char pass[PASS_LEN]; } RxWant;
+static void sync_receivers(const RxWant *want, int n, int shared_port);
+
 /* Read the config file. On a reload, streams that remain keep their viewers. */
 static int load_config(int first)
 {
@@ -189,8 +211,9 @@ static int load_config(int first)
         logf_("cannot read %s: %s", cfg_file, strerror(errno));
         return -1;
     }
-    struct { char name[NAME_LEN]; int max, udp; } want[MAX_PATHS];
-    int n_want = 0;
+    struct { char name[NAME_LEN]; int max, udp, rx; } want[MAX_PATHS];
+    RxWant want_rx[MAX_RX];
+    int n_want = 0, n_want_rx = 0;
     int port = 8890, latency = 500, maxv = 0;
     char def[NAME_LEN] = "";
     Allow al[MAX_ALLOW];
@@ -236,6 +259,7 @@ static int load_config(int first)
             memcpy(want[n_want].name, tok[1], strlen(tok[1]) + 1);
             want[n_want].max = 0;
             want[n_want].udp = 0;
+            want[n_want].rx = 0;
             for (int i = 2; i + 1 < nt; i += 2) {
                 if (!strcmp(tok[i], "max"))
                     want[n_want].max = atoi(tok[i + 1]);
@@ -243,6 +267,30 @@ static int load_config(int first)
                     want[n_want].udp = atoi(tok[i + 1]);
             }
             n_want++;
+        } else if (!strcmp(tok[0], "receiver") && nt > 1 && n_want < MAX_PATHS && n_want_rx < MAX_RX) {
+            int rport = 0, rmax = 0;
+            const char *pass = "";
+            for (int i = 2; i + 1 < nt; i += 2) {
+                if (!strcmp(tok[i], "port"))
+                    rport = atoi(tok[i + 1]);
+                else if (!strcmp(tok[i], "passphrase"))
+                    pass = tok[i + 1];
+                else if (!strcmp(tok[i], "max"))
+                    rmax = atoi(tok[i + 1]);
+            }
+            if (!valid_name(tok[1]) || rport < 1 || rport > 65535 || strlen(pass) < 10 || strlen(pass) >= PASS_LEN) {
+                logf_("config: ignoring receiver '%s' (it needs a name, a port and a passphrase of 10 to 79 characters)", tok[1]);
+                continue;
+            }
+            memcpy(want[n_want].name, tok[1], strlen(tok[1]) + 1);
+            want[n_want].max = rmax;
+            want[n_want].udp = 0;
+            want[n_want].rx = 1;
+            n_want++;
+            memcpy(want_rx[n_want_rx].name, tok[1], strlen(tok[1]) + 1);
+            want_rx[n_want_rx].port = rport;
+            memcpy(want_rx[n_want_rx].pass, pass, strlen(pass) + 1);
+            n_want_rx++;
         }
     }
     fclose(f);
@@ -282,6 +330,9 @@ static int load_config(int first)
             memcpy(paths[p].name, want[w].name, NAME_LEN);
         }
         paths[p].max = want[w].max;
+        if (want[w].rx && !paths[p].rx && paths[p].publisher >= 0)
+            close_conn(paths[p].publisher, "stream now taken from a receiver's own port");
+        paths[p].rx = want[w].rx;
         if (paths[p].udp_port != want[w].udp) {
             if (paths[p].udp_fd >= 0) {
                 srt_epoll_remove_ssock(eid, paths[p].udp_fd);
@@ -295,6 +346,7 @@ static int load_config(int first)
                 paths[p].udp_fd = open_udp(want[w].udp);
         }
     }
+    sync_receivers(want_rx, n_want_rx, port);
     return 0;
 }
 
@@ -498,6 +550,8 @@ static int on_listen(void *opaq, SRTSOCKET ns, int hsv, const struct sockaddr *p
     if (!rc && role == ROLE_PUBLISH) {
         if (!allowed_to_publish(peer))
             rc = SRT_REJX_FORBIDDEN;
+        else if (paths[p].rx)
+            rc = SRT_REJX_CONFLICT + 1000;   /* a receiver's stream: only on its own port */
         else if (paths[p].udp_port)
             rc = SRT_REJX_CONFLICT;       /* fed locally */
         else if (paths[p].publisher >= 0 && time(NULL) - paths[p].last_data < 3)
@@ -515,6 +569,7 @@ static int on_listen(void *opaq, SRTSOCKET ns, int hsv, const struct sockaddr *p
     pthread_mutex_unlock(&mu);
     if (rc) {
         const char *why = rc == SRT_REJX_FORBIDDEN + 1000 ? "blocked from the web page"
+                        : rc == SRT_REJX_CONFLICT + 1000 ? "a receiver's stream comes in only on its own port"
                         : rc == SRT_REJX_NOTFOUND ? "no such stream"
                         : rc == SRT_REJX_FORBIDDEN ? "not allowed to publish from there"
                         : rc == SRT_REJX_CONFLICT ? "stream already has a source"
@@ -528,20 +583,26 @@ static int on_listen(void *opaq, SRTSOCKET ns, int hsv, const struct sockaddr *p
     return 0;
 }
 
-static void accept_one(void)
+/* A connection on the shared port (rx < 0), or on remote receiver rx's own
+ * port, where it can only be that receiver publishing. */
+static void accept_one(SRTSOCKET from, int rx)
 {
     struct sockaddr_storage sa;
     int len = sizeof sa;
-    SRTSOCKET s = srt_accept(listener, (struct sockaddr *)&sa, &len);
+    SRTSOCKET s = srt_accept(from, (struct sockaddr *)&sa, &len);
     if (s == SRT_INVALID_SOCK)
         return;
-    char sid[513] = "";
-    int sl = sizeof sid - 1;
-    srt_getsockflag(s, SRTO_STREAMID, sid, &sl);
-    sid[sl > 0 ? sl : 0] = 0;
-    int role;
+    int role = ROLE_PUBLISH, p;
     char name[NAME_LEN];
-    int p = parse_streamid(sid, &role, name) ? -1 : find_path(name);
+    if (rx >= 0)
+        p = rxs[rx].used ? find_path(rxs[rx].name) : -1;
+    else {
+        char sid[513] = "";
+        int sl = sizeof sid - 1;
+        srt_getsockflag(s, SRTO_STREAMID, sid, &sl);
+        sid[sl > 0 ? sl : 0] = 0;
+        p = parse_streamid(sid, &role, name) ? -1 : find_path(name);
+    }
     int c;
     for (c = 0; c < MAX_CONNS && conns[c].used; c++)
         ;
@@ -571,6 +632,126 @@ static void accept_one(void)
         paths[p].last_data = time(NULL);
     }
     logf_("%s %s %s", k->addr, role == ROLE_PUBLISH ? "publishing to" : "watching", paths[p].name);
+}
+
+/* A remote receiver calling its own port: whatever its stream ID, it can only
+ * publish its own stream. SRT itself refuses a caller without the passphrase. */
+static int on_listen_rx(void *opaq, SRTSOCKET ns, int hsv, const struct sockaddr *peer, const char *sid)
+{
+    (void)hsv;
+    (void)sid;
+    int r = (int)(intptr_t)opaq, rc = 0;
+    char who[64], name[NAME_LEN] = "?";
+    addr_str(peer, who, sizeof who);
+    pthread_mutex_lock(&mu);
+    int p = (r >= 0 && r < MAX_RX && rxs[r].used) ? find_path(rxs[r].name) : -1;
+    if (p < 0)
+        rc = SRT_REJX_NOTFOUND;
+    else {
+        snprintf(name, sizeof name, "%s", paths[p].name);
+        if (paths[p].publisher >= 0 && time(NULL) - paths[p].last_data < 3)
+            rc = SRT_REJX_CONFLICT;
+    }
+    int say = rc && should_log(ip_of(peer), rc);
+    pthread_mutex_unlock(&mu);
+    if (rc) {
+        if (say)
+            logf_("refused %s on receiver %s's port: %s", who, name,
+                  rc == SRT_REJX_CONFLICT ? "the receiver is already connected" : "no such receiver");
+        srt_setrejectreason(ns, rc);
+        return -1;
+    }
+    return 0;
+}
+
+static SRTSOCKET make_listener(int port, const char *pass, srt_listen_callback_fn *cb, void *opaq)
+{
+    SRTSOCKET ls = srt_create_socket();
+    int yes = 1, no = 0, live = SRTT_LIVE, lat = cfg_latency;
+    srt_setsockflag(ls, SRTO_TRANSTYPE, &live, sizeof live);
+    srt_setsockflag(ls, SRTO_LATENCY, &lat, sizeof lat);
+    srt_setsockflag(ls, SRTO_RCVSYN, &no, sizeof no);
+    srt_setsockflag(ls, SRTO_REUSEADDR, &yes, sizeof yes);
+    if (pass && *pass && srt_setsockflag(ls, SRTO_PASSPHRASE, pass, (int)strlen(pass)) == SRT_ERROR) {
+        logf_("port %d: the passphrase was refused: %s", port, srt_getlasterror_str());
+        srt_close(ls);
+        return SRT_INVALID_SOCK;
+    }
+    struct sockaddr_in a = {0};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (srt_bind(ls, (struct sockaddr *)&a, sizeof a) == SRT_ERROR) {
+        logf_("cannot use port %d: %s", port, srt_getlasterror_str());
+        srt_close(ls);
+        return SRT_INVALID_SOCK;
+    }
+    srt_listen_callback(ls, cb, opaq);
+    if (srt_listen(ls, 64) == SRT_ERROR) {
+        logf_("cannot listen on port %d: %s", port, srt_getlasterror_str());
+        srt_close(ls);
+        return SRT_INVALID_SOCK;
+    }
+    int ev = SRT_EPOLL_IN | SRT_EPOLL_ERR;
+    srt_epoll_add_usock(eid, ls, &ev);
+    return ls;
+}
+
+static void close_rx(int r, const char *why)
+{
+    int p = find_path(rxs[r].name);
+    if (p >= 0 && paths[p].publisher >= 0)
+        close_conn(paths[p].publisher, why);
+    if (rxs[r].ls != SRT_INVALID_SOCK) {
+        srt_epoll_remove_usock(eid, rxs[r].ls);
+        srt_close(rxs[r].ls);
+    }
+    rxs[r].used = 0;
+}
+
+/* Open, keep or close each receiver's port to match the config. A receiver
+ * whose port and passphrase are unchanged stays connected through a reload. */
+static void sync_receivers(const RxWant *want, int n, int shared_port)
+{
+    for (int r = 0; r < MAX_RX; r++) {
+        if (!rxs[r].used)
+            continue;
+        int keep = 0;
+        for (int w = 0; w < n; w++)
+            if (!strcmp(want[w].name, rxs[r].name) && want[w].port == rxs[r].port && !strcmp(want[w].pass, rxs[r].pass))
+                keep = 1;
+        if (!keep)
+            close_rx(r, "receiver's port or passphrase changed");
+    }
+    for (int w = 0; w < n; w++) {
+        int r, dup = 0;
+        for (r = 0; r < MAX_RX; r++)
+            if (rxs[r].used && !strcmp(rxs[r].name, want[w].name))
+                break;
+        if (r < MAX_RX)
+            continue;                  /* already listening */
+        for (int q = 0; q < MAX_RX; q++)
+            if (rxs[q].used && rxs[q].port == want[w].port)
+                dup = 1;
+        if (dup || want[w].port == shared_port) {
+            logf_("receiver %s: port %d is already in use on the hub", want[w].name, want[w].port);
+            continue;
+        }
+        for (r = 0; r < MAX_RX && rxs[r].used; r++)
+            ;
+        if (r == MAX_RX)
+            break;
+        SRTSOCKET ls = make_listener(want[w].port, want[w].pass, on_listen_rx, (void *)(intptr_t)r);
+        if (ls == SRT_INVALID_SOCK)
+            continue;
+        memset(&rxs[r], 0, sizeof rxs[r]);
+        rxs[r].used = 1;
+        rxs[r].ls = ls;
+        rxs[r].port = want[w].port;
+        memcpy(rxs[r].name, want[w].name, NAME_LEN);
+        memcpy(rxs[r].pass, want[w].pass, PASS_LEN);
+        logf_("receiver %s: listening on :%d", rxs[r].name, rxs[r].port);
+    }
 }
 
 /* ------------------------------------------------------------ relay */
@@ -709,8 +890,12 @@ static void stats(void)
     for (int p = 0; p < MAX_PATHS; p++) {
         if (!paths[p].used)
             continue;
-        PUT("%s{\"name\":\"%s\",\"max\":%d,\"local\":%s,\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
-            first ? "" : ",", paths[p].name, paths[p].max, paths[p].udp_port ? "true" : "false",
+        int rx_port = 0;
+        for (int r = 0; r < MAX_RX; r++)
+            if (rxs[r].used && !strcmp(rxs[r].name, paths[p].name))
+                rx_port = rxs[r].port;
+        PUT("%s{\"name\":\"%s\",\"max\":%d,\"local\":%s,\"rx_port\":%d,\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
+            first ? "" : ",", paths[p].name, paths[p].max, paths[p].udp_port ? "true" : "false", rx_port,
             (unsigned long long)paths[p].bytes_in,
             paths[p].last_data ? (long)(now - paths[p].last_data) : -1L);
         first = 0;
@@ -763,29 +948,11 @@ int main(int argc, char **argv)
     if (load_config(1) < 0)
         return 1;
 
-    listener = srt_create_socket();
-    int yes = 1, no = 0, live = SRTT_LIVE, lat = cfg_latency;
-    srt_setsockflag(listener, SRTO_TRANSTYPE, &live, sizeof live);
-    srt_setsockflag(listener, SRTO_LATENCY, &lat, sizeof lat);
-    srt_setsockflag(listener, SRTO_RCVSYN, &no, sizeof no);
-    srt_setsockflag(listener, SRTO_REUSEADDR, &yes, sizeof yes);
-    struct sockaddr_in a = {0};
-    a.sin_family = AF_INET;
-    a.sin_port = htons((uint16_t)cfg_port);
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (srt_bind(listener, (struct sockaddr *)&a, sizeof a) == SRT_ERROR) {
-        logf_("cannot use port %d: %s", cfg_port, srt_getlasterror_str());
+    listener = make_listener(cfg_port, NULL, on_listen, NULL);
+    if (listener == SRT_INVALID_SOCK)
         return 1;
-    }
-    srt_listen_callback(listener, on_listen, NULL);
-    if (srt_listen(listener, 64) == SRT_ERROR) {
-        logf_("cannot listen on port %d: %s", cfg_port, srt_getlasterror_str());
-        return 1;
-    }
-    int ev = SRT_EPOLL_IN | SRT_EPOLL_ERR;
-    srt_epoll_add_usock(eid, listener, &ev);
     fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
-    ev = SRT_EPOLL_IN;
+    int ev = SRT_EPOLL_IN;
     srt_epoll_add_ssock(eid, 0, &ev);
     logf_("listening on :%d (UDP/SRT), latency %d ms", cfg_port, cfg_latency);
 
@@ -799,7 +966,15 @@ int main(int argc, char **argv)
         if (r > 0) {
             for (int i = 0; i < nrd; i++) {
                 if (rd[i] == listener) {
-                    accept_one();
+                    accept_one(listener, -1);
+                    continue;
+                }
+                int r;
+                for (r = 0; r < MAX_RX; r++)
+                    if (rxs[r].used && rxs[r].ls == rd[i])
+                        break;
+                if (r < MAX_RX) {
+                    accept_one(rd[i], r);
                     continue;
                 }
                 for (int c = 0; c < MAX_CONNS; c++)
@@ -835,6 +1010,9 @@ int main(int argc, char **argv)
     for (int c = 0; c < MAX_CONNS; c++)
         if (conns[c].used)
             srt_close(conns[c].s);
+    for (int r = 0; r < MAX_RX; r++)
+        if (rxs[r].used)
+            srt_close(rxs[r].ls);
     srt_close(listener);
     srt_cleanup();
     return 0;

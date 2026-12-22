@@ -142,6 +142,17 @@ in ffplay, mpv or any SRT player that sends a stream ID. VLC often drops the `?s
 
 It runs on Linux. Lynx-Edge builds the hub (`hub/lynx_srt_hub.c`, using the SRT library) the first time it's needed; the installer adds what it needs. If another server, such as MediaMTX, already has the port, the hub's log says so.
 
+### Remote receivers
+
+A remote receiver (a Lynx Remote Rx up a mast, or anything that can send SRT) can feed Public viewing from anywhere. It calls the hub on a **port of its own with a passphrase of its own**, so nothing needs opening where it lives, and viewers watch it on the shared port like any other stream:
+
+```
+receiver calls:  srt://watch.example.org:9901?passphrase=ITS-PASSPHRASE
+viewers open:    srt://watch.example.org:9900?streamid=read:rx-g4xyz
+```
+
+In Config, under **Public viewing**, **+ Receiver** adds one with the next free port and a new passphrase; give it a stream name (`rx-g4xyz`), its owner or place, and a viewer limit if wanted. Forward each receiver's port (UDP) to the box as well as the viewing port. A caller without the passphrase is refused by SRT itself, a second caller is refused while the receiver is connected, and nothing can send to a receiver's stream on the shared port. Adding, removing or changing a receiver keeps everyone else connected; changing its port or passphrase drops that receiver until it calls again with the new one.
+
 **Viewer limits:** The overall limit caps every stream on the hub together. A repeater's own limit (this box's, or `gb3oo:20` in the list) covers all its streams: the whole one and each programme's (`gb3oo-1`, `gb3oo-2`) count together. So 30 overall and 20 on each repeater does what it says.
 
 ## Two feeds on one box

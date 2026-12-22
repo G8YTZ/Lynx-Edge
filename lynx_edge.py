@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.17.1"
+VERSION = "0.18.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -154,6 +154,23 @@ def validate_hub(h: dict) -> None:
         names.append(str(st.get("name", "")))
         if int(st.get("max", 0) or 0) < 0:
             raise ValueError(f"Public viewing: viewer limit for {st.get('name')} can't be negative")
+    rx_ports = {}
+    for rx in h.get("receivers", []):
+        n = str(rx.get("name", ""))
+        names.append(n)
+        port = int(rx.get("port", 0) or 0)
+        if not 1 <= port <= 65535:
+            raise ValueError(f"Remote receiver {n}: port must be 1 to 65535")
+        if port == int(h.get("port", 8890)):
+            raise ValueError(f"Remote receiver {n}: port {port} is the shared viewing port")
+        if port in rx_ports:
+            raise ValueError(f"Remote receiver {n}: port {port} is already {rx_ports[port]}'s")
+        rx_ports[port] = n
+        pw = str(rx.get("passphrase", ""))
+        if not 10 <= len(pw) <= 79 or not pw.isascii() or any(c.isspace() for c in pw):
+            raise ValueError(f"Remote receiver {n}: passphrase must be 10 to 79 plain characters, no spaces")
+        if int(rx.get("max", 0) or 0) < 0:
+            raise ValueError(f"Remote receiver {n}: viewer limit can't be negative")
     for n in names:
         if not ID_RE.match(n):
             raise ValueError(f"Public viewing: stream name '{n}' must be lower case letters, digits, - or _")
@@ -183,6 +200,14 @@ def check_listen_ports(data: dict) -> None:
             raise ValueError(f"Public viewing: port {port} is already used by {used[port]}")
         if METER_PORT <= port < FANOUT_BASE_PORT + 100:
             raise ValueError(f"Public viewing: ports {METER_PORT}-{FANOUT_BASE_PORT + 99} are used internally")
+        used[port] = "Public viewing"
+        for rx in h.get("receivers", []):
+            rp = int(rx.get("port", 0) or 0)
+            if rp in used:
+                raise ValueError(f"Remote receiver {rx.get('name')}: port {rp} is already used by {used[rp]}")
+            if METER_PORT <= rp < FANOUT_BASE_PORT + 100:
+                raise ValueError(f"Remote receiver {rx.get('name')}: ports {METER_PORT}-{FANOUT_BASE_PORT + 99} are used internally")
+            used[rp] = f"remote receiver {rx.get('name')}"
 
 
 def ffmpeg_bin() -> str:
@@ -940,9 +965,15 @@ def write_hub_conf(h: dict) -> None:
         lines.append(f"path {local} udp {HUB_UDP_PORT} max {int(h.get('local_max', 0) or 0)}")
     for st in h.get("streams", []):
         lines.append(f"path {st['name']} max {int(st.get('max', 0) or 0)}")
+    for rx in h.get("receivers", []):
+        lines.append(f"receiver {rx['name']} port {int(rx['port'])} passphrase {rx['passphrase']}"
+                     f" max {int(rx.get('max', 0) or 0)}")
     HUB_DIR.mkdir(exist_ok=True)
     tmp = HUB_CONF.with_suffix(".tmp")
-    tmp.write_text("\n".join(lines) + "\n")
+    # Receivers' passphrases are in it: readable by this user only.
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write("\n".join(lines) + "\n")
     os.replace(tmp, HUB_CONF)
 
 
@@ -1019,9 +1050,11 @@ class Hub(Supervised):
         snap = self.snapshot if live else {}
         by_name = {p["name"]: p for p in snap.get("paths", [])}
         local = h.get("local_stream") or ""
-        names = ([local] if local else []) + [x["name"] for x in h.get("streams", [])]
+        receivers = {x["name"]: x for x in h.get("receivers", [])}
+        names = ([local] if local else []) + [x["name"] for x in h.get("streams", [])] + list(receivers)
         streams, viewers_total, out_mbps = [], 0, 0.0
         for n in names:
+            rx = receivers.get(n)
             p = by_name.get(n, {"conns": [], "idle_s": -1, "max": 0})
             pub = next((c for c in p["conns"] if c["role"] == "publish"), None)
             views = [c for c in p["conns"] if c["role"] == "read"]
@@ -1033,9 +1066,13 @@ class Hub(Supervised):
                 "url": f"srt://{host}:{port}?streamid=read:{n}",
                 "publish_id": f"publish:{n}",
                 "source": ("this Lynx-Edge's input" if n == local else
-                           (pub["addr"] if pub else "no source connected")),
+                           (pub["addr"] if pub else
+                            f"waiting for the receiver to call port {rx['port']}" if rx else "no source connected")),
+                "rx": {"port": int(rx["port"]), "label": rx.get("label", ""),
+                       "since": pub["since"] if pub else None} if rx else None,
                 "on_air": on_air, "in_kbps": round(self.in_kbps.get(n, 0.0), 1) if on_air else 0.0,
                 "max": (int(h.get("local_max", 0) or 0) if n == local else
+                        int(rx.get("max", 0) or 0) if rx else
                         int(next((x.get("max", 0) for x in h.get("streams", []) if x["name"] == n), 0) or 0)),
                 "viewers": [{"id": c["id"], "addr": c["addr"], "since": c["since"],
                              "kbps": round(c["mbps"] * 1000, 1), "rtt_ms": c["rtt_ms"],
