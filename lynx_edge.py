@@ -1519,7 +1519,8 @@ def keep_old_keys(old: dict, new: dict) -> None:
             continue
         for k in [o.get("hub_key")] + list(o.get("prev_hub_keys") or []):
             if k and k not in current and all(e["key"] != k for e in retired):
-                retired.append({"name": name, "key": k, "until": now + RETIRED_KEY_DAYS * 86400})
+                retired.append({"name": name, "key": k, "until": now + RETIRED_KEY_DAYS * 86400,
+                                **({"owner": o["owner"]} if o.get("owner") else {})})
     retired = [e for e in retired if e["key"] not in current][-50:]
     if retired:
         new["retired_keys"] = retired
@@ -1983,7 +1984,9 @@ def joins_view() -> list:
                                              "freq_khz", "sr", "ip", "rx", "verified", "former", "owner", "tuner")},
                     "waiting_s": int(now - j["first"]), "heard_s": int(now - j["last"]),
                     "auto_name": member_rx_name(cfg.get("hub") or {}, j["owner"], j.get("former") or "")
-                    if j.get("owner") else ""})
+                    if j.get("owner") else "",
+                    "replace_choices": member_rx_choices(cfg.get("hub") or {}, j["owner"])
+                    if j.get("owner") and not j.get("former") else []})
     return out
 
 
@@ -2008,6 +2011,34 @@ def member_rx_name(h: dict, owner: str, former: str = "") -> str:
     return base if n == 1 else f"{base}-{n}"
 
 
+def member_rx_choices(h: dict, owner: str) -> list:
+    """Names a member's new card may take over instead of a new one: their
+    receivers here, and their deleted ones whose keys are still remembered
+    (a re-flashed card replacing one, so rx-g8ytz needn't become -3)."""
+    base = "rx-" + re.sub(r"[^a-z0-9]+", "-", owner.lower()).strip("-")
+    mine = lambda n, o: (o or "").upper() == owner.upper() or (not o and (n == base or str(n).startswith(base + "-")))
+    names = [r["name"] for r in h.get("receivers", []) if mine(r.get("name"), r.get("owner"))]
+    names += [e["name"] for e in h.get("retired_keys", []) if mine(e.get("name"), e.get("owner")) and e["name"] not in names]
+    return list(dict.fromkeys(names))
+
+
+def forget_retired(name: str) -> int:
+    """Forget a deleted receiver for good: its remembered keys go, so it can
+    no longer prove itself, and its name is free to be given again."""
+    with lock:
+        h = cfg.get("hub") or {}
+        before = len(h.get("retired_keys") or [])
+        h["retired_keys"] = [e for e in h.get("retired_keys") or [] if e.get("name") != name]
+        if not h["retired_keys"]:
+            h.pop("retired_keys", None)
+        n = before - len(h.get("retired_keys") or [])
+        if n:
+            save_config(cfg)
+    if n:
+        hub.add_log(f"receiver {name}: forgotten for good (its name is free again)")
+    return n
+
+
 def approve_join(jid: str, a: dict) -> str:
     """Add the receiver (or give an existing one new secrets) and let it in."""
     j = _joins.get(jid)
@@ -2015,7 +2046,12 @@ def approve_join(jid: str, a: dict) -> str:
         raise ValueError("that request has gone: run the join command on the receiver again")
     new = json.loads(json.dumps(cfg))
     h = new.setdefault("hub", {})
-    if j.get("owner"):
+    replaces = str(a.get("replaces", "") or "").strip()
+    if j.get("owner") and replaces:
+        if replaces not in member_rx_choices(h, j["owner"]):
+            raise ValueError(f"{replaces} isn't one of {j['owner']}'s receivers")
+        name = replaces
+    elif j.get("owner"):
         name = member_rx_name(h, j["owner"], j.get("former") or "")
     else:
         name = str(a.get("name", "")).strip()
@@ -2052,6 +2088,8 @@ def approve_join(jid: str, a: dict) -> str:
     if j.get("tuner"):
         rx["tuner"] = j["tuner"]
     apply_config(new)
+    if replaces:
+        forget_retired(name)            # its old card's keys: this card has the name now
     j["state"], j["rx"] = "approved", name
     hub.add_log(f"receiver {name}: approved to join (code {j['code']})")
     return name
@@ -2973,6 +3011,13 @@ def api_rx_update(name: str, ref: str = "remote-rx-hub"):
     _rx_update[name] = {"v": int(time.time()), "ref": ref, "until": time.time() + 300,
                         "from_ver": (p.get("rx_ver") or p.get("rx_stray_ver") or "")[4:], "result": None, "sent": 0}
     hub.add_log(f"receiver {name}: asked to update to {ref}")
+    return {"ok": True}
+
+
+@app.post("/api/hub/forget/{name}")
+def api_forget(name: str):
+    if not forget_retired(name):
+        raise HTTPException(404, f"no deleted receiver called {name} is remembered")
     return {"ok": True}
 
 
