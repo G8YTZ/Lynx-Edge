@@ -1238,9 +1238,29 @@ static void read_control(int fd, int port)
                     q--;
                 x->quality[q] = 0;
             }
+            /* Passed on to subscribers (a Lynx through lynx_hub_bridge.py;
+             * anyone may subscribe) without what is the receiver's own
+             * business: its session token (which would let them send
+             * heartbeats in its name), its Wi-Fi networks, how it is
+             * attached and how its last Update went. A Lynx reads only the
+             * RX1 line and the quality block. */
+            char fw[sizeof buf];
+            int fwl = snprintf(fw, sizeof fw, "LXH1 %s %s", kind, x->name);
+            for (char *l = nl; l && *l && fwl < (int)sizeof fw - 1; ) {
+                char *t = l + 1, *e = strchr(t, '\n');
+                size_t ll = e ? (size_t)(e - t) : strlen(t);
+                if (strncmp(t, "WIFI ", 5) && strncmp(t, "NET ", 4) && strncmp(t, "UPD ", 4) &&
+                    fwl + 1 + ll < sizeof fw - 1) {
+                    fw[fwl++] = '\n';
+                    memcpy(fw + fwl, t, ll);
+                    fwl += (int)ll;
+                }
+                l = e;
+            }
+            fw[fwl] = 0;
             for (int i = 0; i < MAX_SUBS; i++)
                 if (x->subs[i].seen && now - x->subs[i].seen <= SUB_TTL)
-                    ctl_send(x->subs[i].sock, buf, (size_t)n, &x->subs[i].addr);
+                    ctl_send(x->subs[i].sock, fw, (size_t)fwl, &x->subs[i].addr);
         } else if (!strcmp(kind, "sub")) {
             char reply[80];
             int len = snprintf(reply, sizeof reply, "LXH1 %s %s\n", x ? "ok" : "no", valid_name(name) ? name : "?");

@@ -174,6 +174,10 @@
       <div class="grid">
         <div><label>Diagram label<input data-k="edge_label"></label></div>
         <div><label>Web port (restart to apply)<input data-k="http_port" type="number"></label></div>
+        <div><label>Page answers (restart to apply)<select data-k="http_host"><option value="0.0.0.0">This machine and the local network</option><option value="127.0.0.1">This machine only (reach it by SSH tunnel)</option></select></label></div>
+        <div><label>Page password, from other machines<span style="display:flex;gap:6px"><input id="pagePass" type="password" autocomplete="new-password" placeholder="none set">
+          <button class="b" style="white-space:nowrap" onclick="clearPagePass()">No password</button></span></label></div>
+        <div class="wide hint" id="pageNote">The page has no accounts, and a hub's receivers' passphrases and keys can be read from it. On a shared or hosted machine, choose "This machine only" and use an SSH tunnel, or set a password (10 characters or more: the browser asks for it, any user name). This machine itself is never asked, so a tunnel needs no password.</div>
         <div><label>Colours<select data-k="theme" onchange="setTheme(this.value)"><option value="">Lynx (dark, red)</option><option value="batc">BATC (the BATC website's)</option></select></label></div>
         <div class="wide"><label>ffmpeg path (blank uses PATH)<input data-k="ffmpeg" placeholder="C:\ffmpeg\bin\ffmpeg.exe"></label></div>
         <div class="wide"><label>TSDuck tsp path (blank finds it)<input data-k="tsp" placeholder="C:\Program Files\TSDuck\bin\tsp.exe"></label></div>
@@ -692,8 +696,9 @@ async function refresh() {
     for (const k of openLogs) loadLog(k);
     const sn = st.snmp || {};
     const tsTxt = st.tsduck === false ? ` · <span style="color:#f59e0b">TSDuck not found: SRT copies are repackaged (one programme, no EPG). Run the installer.</span>` : "";
+    const openTxt = st.page_open ? ` · <span style="color:#f59e0b">This page answers other machines with no password, and holds receivers' keys: in Config, set a page password or "This machine only".</span>` : "";
     const bufTxt = st.udp_buffer_low ? ` · <span style="color:#f59e0b">UDP buffers too small: packets can be lost (glitches). Run the installer again, or: echo net.core.rmem_max=16777216 | sudo tee /etc/sysctl.d/90-lynx-edge.conf && sudo sysctl --system, then restart Lynx-Edge.</span>` : "";
-    const snmpTxt = tsTxt + bufTxt + (!sn.enabled ? "" : sn.error ? ` · <span style="color:#e5484d">SNMP: ${esc(sn.error)}</span>` : ` · SNMP :${sn.port}`);
+    const snmpTxt = tsTxt + bufTxt + openTxt + (!sn.enabled ? "" : sn.error ? ` · <span style="color:#e5484d">SNMP: ${esc(sn.error)}</span>` : ` · SNMP :${sn.port}`);
     if (!updating && Date.now() > msgUntil) $("#foot").innerHTML = `Lynx-Edge v${esc(st.version)}${updInfo && updInfo.branch && updInfo.branch !== "main" ? ` (branch ${esc(updInfo.branch)})` : ""} · G8YTZ${snmpTxt} · updated ${new Date().toLocaleTimeString("en-GB")}` +
       ` · <a href="#" onclick="checkUpdate(true);return false">check for updates</a>`;
   } catch (e) {
@@ -1338,6 +1343,12 @@ async function forgetRx(n) {
   try { await api(`/api/hub/forget/${encodeURIComponent(n)}`, {method: "POST"}); setMsg(`${n} forgotten: its name is free`, "ok"); loadCfg(); }
   catch (e) { setMsg(e.message, "err"); }
 }
+function clearPagePass() {
+  if (!cfg.http_password_set) return setMsg("No page password is set", "ok");
+  if (!confirm("Take the page password off? Other machines that can reach this page then need none.")) return;
+  cfg.http_password_clear = true; cfg.http_password_set = false; $("#pagePass").value = "";
+  setMsg("Password off once you Save", "ok");
+}
 function delRx(i) {
   const r = cfg.hub.receivers[i];
   if (!confirm(`Delete ${r.name}? It is cut off when you Save. ` + (r.hub_key
@@ -1383,7 +1394,12 @@ async function saveCfg() {
                `until every receiver has been heard on ${cfg.hub.control_port}; the dashboard shows who hasn't. ` +
                `A receiver not managed from here can't be told, so ${savedCtl} stays open for it. Carry on?`)) return;
   try {
+    const pp = $("#pagePass");
+    if (pp && pp.value) cfg.http_password_new = pp.value;
     await api("/api/config", {method: "POST", body: JSON.stringify(cfg, (k, v) => k === "_new" ? undefined : v)});
+    if (pp && pp.value) { pp.value = ""; cfg.http_password_set = true; }
+    delete cfg.http_password_new; delete cfg.http_password_clear;
+    if (pp) pp.placeholder = cfg.http_password_set ? "set: type to change" : "none set";
     for (const r of cfg.hub.receivers) for (const w of (r.manage && r.manage.wifi) || []) {
       if (w.psk) { w.psk_state = "sending"; delete w.open; }
       else if (w._new) w.open = true;

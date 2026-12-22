@@ -17,6 +17,8 @@ Each output runs in its own ffmpeg process with automatic restart, so one failin
 destination never disturbs the others. Web GUI and API on http_port (default 8081; VLC has 8080).
 A read-only SNMP agent is built in (off by default): lynxEdge in mibs/LYNX-MIB.txt.
 """
+import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -2683,6 +2685,53 @@ async def lifespan(_app):
 app = FastAPI(title="Lynx-Edge", version=VERSION, lifespan=lifespan)
 
 
+# The page has no accounts, and from it every receiver's passphrase and hub
+# key can be read. So from any machine but this one it can be closed by a
+# password (Config: Page password), and a hub can answer this machine only
+# (Config: Page answers), which an SSH tunnel to localhost still reaches.
+# This machine itself is never asked: the tunnel, and other Lynx-Edge boxes
+# on it, come from loopback.
+def _page_allowed(request: Request) -> bool:
+    pw = cfg.get("http_password")
+    if not pw:
+        return True
+    host = request.client.host if request.client else ""
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return True
+    except ValueError:
+        pass
+    auth = request.headers.get("authorization", "")
+    if not auth.lower().startswith("basic "):
+        return False
+    seen = hashlib.sha256((pw["hash"] + auth).encode()).hexdigest()
+    if _page_ok.get(seen, 0) > time.time():
+        return True                     # checked lately: the page asks every second
+    try:
+        given = base64.b64decode(auth[6:]).decode("utf-8", "replace").split(":", 1)[-1]
+    except ValueError:
+        return False
+    h = hashlib.pbkdf2_hmac("sha256", given.encode(), bytes.fromhex(pw["salt"]), 200_000).hex()
+    if not hmac.compare_digest(h, pw["hash"]):
+        return False
+    if len(_page_ok) > 50:
+        _page_ok.clear()
+    _page_ok[seen] = time.time() + 600
+    return True
+
+
+_page_ok = {}
+
+
+@app.middleware("http")
+async def page_password(request: Request, call_next):
+    if not _page_allowed(request):
+        await asyncio.sleep(0.5)        # slows guessing
+        return Response("Lynx-Edge: password needed", status_code=401,
+                        headers={"WWW-Authenticate": 'Basic realm="Lynx-Edge"'})
+    return await call_next(request)
+
+
 @app.get("/")
 def index():
     return FileResponse(BASE / "index.html", headers={"Cache-Control": "no-store"})
@@ -2959,6 +3008,9 @@ def api_status():
                 "uplink_mbps": float(cfg.get("uplink_mbps", 0) or 0)}
     return {"version": VERSION, "input": inp, "outputs": outs, "data": data,
             "edge_label": cfg.get("edge_label", "Lynx-Edge"),
+            # Open to other machines with no password while it holds receivers' keys.
+            "page_open": not cfg.get("http_password") and str(cfg.get("http_host", "0.0.0.0")) not in ("127.0.0.1", "::1")
+            and any(r.get("hub_key") or r.get("passphrase") for r in (cfg.get("hub") or {}).get("receivers", [])),
             "theme": cfg.get("theme", "") if cfg.get("theme", "") in ("", "batc") else "",
             "http_port": cfg.get("http_port", 8081), "snmp": snmp_status(), "tsduck": tsp,
             "udp_buffer_low": udp_buffer_low(),
@@ -2968,11 +3020,24 @@ def api_status():
 @app.get("/api/config")
 def api_get_config():
     with lock:
-        return cfg
+        return {**{k: v for k, v in cfg.items() if k != "http_password"}, "http_password_set": bool(cfg.get("http_password"))}
 
 
 @app.post("/api/config")
 def api_set_config(new: dict = Body(...)):
+    # The page password is never sent to the page: keep the one set, unless
+    # a new one was typed or it was taken off.
+    typed, clear = str(new.pop("http_password_new", "") or ""), bool(new.pop("http_password_clear", False))
+    new.pop("http_password", None)
+    if typed:
+        if len(typed) < 10:
+            raise HTTPException(400, "Page password: at least 10 characters")
+        salt = secrets.token_bytes(16)
+        new["http_password"] = {"salt": salt.hex(), "hash": hashlib.pbkdf2_hmac("sha256", typed.encode(), salt, 200_000).hex()}
+    elif not clear and cfg.get("http_password"):
+        new["http_password"] = cfg["http_password"]
+    if str(new.get("http_host", "0.0.0.0")) not in ("0.0.0.0", "127.0.0.1", "::", "::1"):
+        raise HTTPException(400, "Page answers: this machine only, or the local network too")
     try:
         apply_config(new)
     except (ValueError, TypeError, KeyError) as e:
