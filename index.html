@@ -417,7 +417,7 @@ function drawHub(pv) {
           (r.wifi.have.length > 1 ? ` · ${r.wifi.have.length - 1} other network${r.wifi.have.length > 2 ? "s" : ""} known` : "") + `</div>`;
       }
       if (heard && (r.tuner || r.quality || r.net))
-        h += `<div class="meta">${r.tuner ? esc(r.tuner) : ""}${r.net ? " · network " + esc(r.net) : ""}${r.quality ? " · " + esc(r.quality) : ""}</div>`;
+        h += `<div class="meta">${r.tuner ? esc(TUNER_NAMES[String(r.tuner).trim().toLowerCase()] || r.tuner) : ""}${r.net ? " · network " + esc(r.net) : ""}${r.quality ? " · " + esc(r.quality) : ""}</div>`;
       if (strayNote(r)) h += `<div class="meta" style="color:var(--wait)">${strayNote(r)}</div>`;
       const m = r.manage || {};
       if (m.state && m.state !== "off")
@@ -450,7 +450,7 @@ function drawJoins(pv) {
   const dr = $("#joinDropped");
   if (dr) dr.textContent = (cfg && cfg.hub && !(cfg.hub.member_codes || []).length && !cfg.hub.join_code ? "No Enigma codes yet: no new receiver can ask to join. " : "") +
     (pv && pv.join_dropped ? `${pv.join_dropped} request${pv.join_dropped > 1 ? "s" : ""} without the code ignored in the last hour.` : "");
-  const key = JSON.stringify(js.map(j => [j.id, j.state, j.code, j.owner]));
+  const key = JSON.stringify(js.map(j => [j.id, j.state, j.code, j.owner, j.tuner]));
   if (key === joinShown) return;
   joinShown = key;
   const waiting = js.filter(j => j.state !== "approved").length, note = $("#joinNote");
@@ -465,7 +465,7 @@ function drawJoins(pv) {
         <div class="meta">${j.verified ? "It proved itself with its hub key and was given its current details. " : ""}Its settings went to ${esc(j.ip)}; it restarts and shows under Public viewing within a minute.</div></div>`;
     const name = j.former || j.had || slug("rx-" + (j.name || j.host)) || "rx-new";
     return `<div class="stream" id="join-${j.id}"><h3>Code <span style="font-size:22px;letter-spacing:2px">${esc(j.code)}</span>
-        <span class="meta" style="margin:0">${esc(j.host || "?")} from ${esc(j.ip)}${j.name ? " · " + esc(j.name) : ""}${j.locator ? " " + esc(j.locator) : ""}${j.had ? " · was " + esc(j.had) : ""} · waiting ${fmtAge(j.waiting_s || 0)}</span></h3>
+        <span class="meta" style="margin:0">${esc(j.host || "?")} from ${esc(j.ip)}${j.name ? " · " + esc(j.name) : ""}${j.locator ? " " + esc(j.locator) : ""}${j.had ? " · was " + esc(j.had) : ""}${TUNER_NAMES[j.tuner] ? " · " + TUNER_NAMES[j.tuner] : ""} · waiting ${fmtAge(j.waiting_s || 0)}</span></h3>
       <div class="meta">${j.former ? `<b>This is ${esc(j.former)}, which was deleted here</b>: it proved itself with that receiver's hub key. Approve brings it back.`
         : "Approve it only if the receiver's screen shows this same code."}</div>
       <div class="grid">
@@ -474,7 +474,7 @@ function drawJoins(pv) {
         <div><label>Town<input data-j="site_name" value="${esc(j.name || "")}" placeholder="e.g. Crowborough"></label></div>
         <div><label>Locator (6 characters)<input data-j="locator" value="${esc(j.locator || "")}" maxlength="6" placeholder="e.g. JO01AJ" style="text-transform:uppercase"></label></div>
         <div><label>Frequency kHz<input data-j="freq_khz" type="number" min="0" value="${j.freq_khz || ""}" placeholder="e.g. 436000"></label></div>
-        <div><label>Symbol rate kS/s<input data-j="sr" type="number" min="0" value="${j.sr || ""}" placeholder="e.g. 1000"></label></div>
+        ${srField(j.tuner, `data-j="sr"`, j.sr)}
         <div style="align-self:end"><button class="b" onclick="joinAct('${j.id}','approve')">Approve</button>
           <button class="b" onclick="joinAct('${j.id}','refuse')">Refuse</button></div>
       </div></div>`;
@@ -817,7 +817,7 @@ function drawRxCfg() {
         <input type="checkbox" ${r.hub_key ? "checked" : ""} onchange="rxManage(${i}, this.checked)" style="width:auto;margin:0"> Manage it from here (tuning, name, Update)</label></div>
       ${r.hub_key ? `
       <div><label>Frequency kHz<input data-rx="${i}" data-m="freq_khz" type="number" min="0" value="${r.manage?.freq_khz || ""}" placeholder="e.g. 436000"></label></div>
-      <div><label>Symbol rate kS/s (Knucker: bandwidth kHz)<input data-rx="${i}" data-m="sr" type="number" min="0" value="${r.manage?.sr || ""}" placeholder="e.g. 1000"></label></div>
+      ${srField(rxTuner(r), `data-rx="${i}" data-m="sr"`, r.manage?.sr)}
       <div><label>Town (name on panels)<input data-rx="${i}" data-m="name" value="${esc(r.manage?.name || "")}" placeholder="e.g. Crystal Palace"></label></div>
       <div><label>Locator (6 characters)<input data-rx="${i}" data-m="locator" maxlength="6" value="${esc(r.manage?.locator || "")}" placeholder="e.g. IO91XK" style="text-transform:uppercase"></label></div>
       <div><label>SRT latency ms (blank = its own)<input data-rx="${i}" data-m="srt_latency" type="number" min="20" max="8000" value="${r.manage?.srt_latency ?? ""}"></label></div>
@@ -837,6 +837,20 @@ function rxToggle(i) {
   rxOpen.has(i) ? rxOpen.delete(i) : rxOpen.add(i);
   drawRxCfg();
 }
+// What the second tuning number is for the tuner a receiver has: a symbol
+// rate for a MiniTiouner or PicoTuner (DVB-S/S2), a channel bandwidth for a
+// Knucker (DVB-T/T2).
+const TUNER_NAMES = {minitiouner: "MiniTiouner", picotuner: "PicoTuner", knucker: "Knucker"};
+function rxTuner(r) {
+  const live = rxLive[r.name] && String(rxLive[r.name].tuner || "").trim().toLowerCase();
+  return TUNER_NAMES[live] ? live : TUNER_NAMES[r.tuner] ? r.tuner : "";
+}
+function srField(kind, attrs, value) {
+  const k = kind === "knucker";
+  const label = k ? "Bandwidth kHz (DVB-T)" : kind ? "Symbol rate kS/s (DVB-S/S2)" : "Symbol rate kS/s (Knucker: bandwidth kHz)";
+  return `<div><label>${label}<input ${attrs} type="number" min="${k ? 125 : 25}" max="${k ? 8000 : 27500}" value="${value || ""}" placeholder="${k ? "e.g. 333" : "e.g. 1000"}"></label></div>`;
+}
+function srText(kind, v) { return kind === "knucker" ? `${v} kHz BW` : `${v} kS/s`; }
 function rxSummary(r, i) {
   const h = rxLive[r.name], m = r.manage || {}, heard = h && h.heard_s >= 0 && h.heard_s <= 30;
   const air = rxAir[r.name];
@@ -845,7 +859,8 @@ function rxSummary(r, i) {
   return `<span class="chev">${rxOpen.has(i) ? "▾" : "▸"}</span><b>${esc(r.name || "(new)")}</b>` +
     `<span class="hint">${esc([r.owner, m.name, m.locator].filter(Boolean).join(" · ") || r.label || "")}</span>` +
     `<span class="badge ${st[0]} wbadge">${st[1]}</span>` +
-    `<span class="hint">${m.freq_khz ? `${(m.freq_khz / 1000).toFixed(3)} MHz · ${m.sr} kS/s` : r.hub_key ? "tuning not set" : "not managed here"}</span>` +
+    `<span class="hint">${rxTuner(r) ? TUNER_NAMES[rxTuner(r)] : ""}</span>` +
+    `<span class="hint">${m.freq_khz ? `${(m.freq_khz / 1000).toFixed(3)} MHz · ${srText(rxTuner(r), m.sr)}` : r.hub_key ? "tuning not set" : "not managed here"}</span>` +
     `<span class="hint">${wf && wf.now ? `Wi-Fi ${esc(wf.now)}${wf.seen && wf.seen[wf.now] != null ? ` ${wf.seen[wf.now]} dBm` : ""}` : ""}</span>` +
     `<span class="hint">${h && rxRunning(h) ? "version " + esc(rxRunning(h)) + (h.latest && h.latest.sha && h.latest.sha !== rxRunning(h) ? " (newer: " + esc(h.latest.sha) + ")" : "") : ""}</span>`;
 }

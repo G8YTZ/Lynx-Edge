@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.30.0"
+VERSION = "0.30.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1647,6 +1647,9 @@ def control_old_waiting(h: dict, by_name: dict) -> list:
                     and (by_name.get(rx["name"]) or {}).get("rx_ctl_port") == new)]
 
 
+TUNERS = ("minitiouner", "picotuner", "knucker")
+
+
 def manage_receivers(snap: dict) -> None:
     """Once a second, with the hub's figures: send settings to any receiver
     behind on them, and an Update that is still waiting to take."""
@@ -1661,6 +1664,13 @@ def manage_receivers(snap: dict) -> None:
         key, name = rx.get("hub_key"), rx["name"]
         p = by_name.get(name) or {}
         heard = 0 <= p.get("rx_heard_s", -1) <= 10
+        # Which tuner it last said it has, kept so the page asks for a
+        # symbol rate or a Knucker's bandwidth even while it's off line.
+        tun = (p.get("rx_tun") or "")[4:].strip().lower() if heard else ""
+        if tun in TUNERS and rx.get("tuner") != tun:
+            rx["tuner"] = tun
+            with lock:
+                save_config(cfg)
         if not key:
             continue
         if heard and p.get("rx_ver"):
@@ -1784,6 +1794,8 @@ def handle_join(m: dict) -> None:
         if len(_joins) >= JOIN_MAX:
             return
         member = join_admitted(jid, rx_pub, body, str(m.get("ip", "")))
+        if member is False:
+            return
         if member is None:
             # Nothing kept, nothing shown. The answer only says "not with that
             # code", so a member's receiver can ask its owner for the right one;
@@ -1804,7 +1816,8 @@ def handle_join(m: dict) -> None:
             "host": _plain(body.get("host")), "name": _plain(body.get("name")),
             "locator": _plain(body.get("locator"), 10), "had": _plain(body.get("had")),
             "freq_khz": num("freq_khz"), "sr": num("sr"), "srt_latency": num("srt_latency"),
-            "owner": member}
+            "owner": member,
+            "tuner": t if (t := str(body.get("tuner", "")).lower()) in TUNERS else ""}
         hub.add_log(f"a receiver at {m.get('ip')} ({j['host'] or '?'}) asks to join: code {j['code']}")
         _join_identify(j)
     j["last"], j["ip"] = now, str(m.get("ip", ""))
@@ -1886,7 +1899,8 @@ def member_codes(h: dict) -> list:
 
 
 def join_admitted(jid: str, rx_pub: bytes, body: dict, ip: str):
-    """None if not admitted, else the callsign of the member whose code it
+    """None if not admitted, False if the code is good but its address has
+    too many requests waiting already, else the callsign of the member whose code it
     proved ("" for a hub-key rejoin or the shared code).
     Only BATC members' receivers may ask (Justin, 22 Dec 2026: "I don't
     want thousands of random receiver requests"). A receiver that already
@@ -1902,13 +1916,15 @@ def join_admitted(jid: str, rx_pub: bytes, body: dict, ip: str):
         if any(hmac.compare_digest(hmac.new(k.encode(), msg, hashlib.sha256).hexdigest(), auth) for k in keys):
             return ""
     who = None
-    if h.get("join_open", True) and sum(1 for j in _joins.values() if j.get("ip") == ip) < JOIN_PER_IP:
+    if h.get("join_open", True):
         msg = "\n".join(("lynx-join-member", jid, rx_pub.hex())).encode()
         proof = str(body.get("member", ""))
         for code, call in member_codes(h):
             if hmac.compare_digest(hmac.new(code.encode(), msg, hashlib.sha256).hexdigest(), proof):
                 who = call
                 break
+    if who is not None and sum(1 for j in _joins.values() if j.get("ip") == ip) >= JOIN_PER_IP:
+        return False                    # a good code, but that address has enough waiting: no answer, it asks again
     if who is None:
         if time.time() - _join_dropped["since"] > 3600:
             _join_dropped.update(n=0, since=time.time())
@@ -1949,7 +1965,7 @@ def joins_view() -> list:
         if j["state"] == "approved" and now - j["last"] > 60:
             continue                    # it has what it needs, and stopped asking
         out.append({**{k: j.get(k) for k in ("id", "code", "state", "host", "name", "locator", "had",
-                                             "freq_khz", "sr", "ip", "rx", "verified", "former", "owner")},
+                                             "freq_khz", "sr", "ip", "rx", "verified", "former", "owner", "tuner")},
                     "waiting_s": int(now - j["first"]), "heard_s": int(now - j["last"])})
     return out
 
@@ -1996,6 +2012,8 @@ def approve_join(jid: str, a: dict) -> str:
     if not m["freq_khz"] or not m["sr"]:
         raise ValueError("give it a frequency and symbol rate")
     rx["manage"] = m
+    if j.get("tuner"):
+        rx["tuner"] = j["tuner"]
     apply_config(new)
     j["state"], j["rx"] = "approved", name
     hub.add_log(f"receiver {name}: approved to join (code {j['code']})")
