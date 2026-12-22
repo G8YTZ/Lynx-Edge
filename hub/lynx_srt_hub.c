@@ -112,7 +112,7 @@ typedef struct { uint32_t net, mask; } Allow;
 
 /* A remote receiver's own listener. The passphrase is set on the listener,
  * so every connection to it inherits it and SRT refuses any caller without it. */
-typedef struct { struct sockaddr_in addr; time_t seen; } Sub;
+typedef struct { struct sockaddr_in addr; time_t seen; int sock; } Sub;
 typedef struct {
     int used;
     char name[NAME_LEN];
@@ -120,6 +120,7 @@ typedef struct {
     char pass[PASS_LEN];
     SRTSOCKET ls;
     struct sockaddr_in ctl;            /* where its heartbeat comes from (through its NAT) */
+    int ctl_sock, ctl_port;            /* the control socket it came in on, and that socket's port */
     time_t ctl_seen;
     char rx_line[LINE_LEN];            /* its last "RX1 ..." and "SITE ..." lines, for the web page */
     char site_line[LINE_LEN];
@@ -129,7 +130,11 @@ typedef struct {
     Sub subs[MAX_SUBS];
     uint64_t ctl_in, ctl_out;          /* control datagrams in from it, and passed back to it */
 } Rx;
-static int ctl_fd = -1, cfg_control = 0;
+/* The control port, and the one it moved from: kept open until every
+ * receiver has moved, so changing it on the web page strands nobody. A
+ * reply goes out of the socket its request came in on (a NAT expects that). */
+static int ctl_fd = -1, cfg_control = 0, ctl_fd_old = -1, cfg_control_old = 0;
+static int cur_sock = -1, cur_port = 0;     /* the socket being read now */
 static SRTSOCKET rx_listener = SRT_INVALID_SOCK;   /* the receivers' shared port */
 static int cfg_rxport = 0;
 static Rx rxs[MAX_RX];
@@ -150,7 +155,7 @@ static Allow allow[MAX_ALLOW];
 #define MAX_JOIN     32
 #define JOIN_PER_IP  2
 #define JOIN_TTL     300
-typedef struct { char id[17]; struct sockaddr_in addr; time_t seen, fwd; } Join;
+typedef struct { char id[17]; struct sockaddr_in addr; time_t seen, fwd; int sock; } Join;
 static Join joins[MAX_JOIN];
 typedef struct { uint32_t ip; time_t until; } Block;
 typedef struct { uint32_t ip; int why; time_t at; } Quiet;
@@ -247,7 +252,7 @@ static void drop_path(int p)
 
 typedef struct { char name[NAME_LEN]; int port; char pass[PASS_LEN]; } RxWant;
 static void sync_receivers(const RxWant *want, int n, int shared_port);
-static void open_control(int port);
+static void open_control(int port, int *fdp, int *cfgp);
 static void open_rxport(int port, int shared_port);
 static int find_rx(const char *name);
 
@@ -262,7 +267,7 @@ static int load_config(int first)
     struct { char name[NAME_LEN]; int max, udp, rx; } want[MAX_PATHS];
     RxWant want_rx[MAX_RX];
     int n_want = 0, n_want_rx = 0;
-    int port = 8890, latency = 500, maxv = 0, control = 0, rxport = 0;
+    int port = 8890, latency = 500, maxv = 0, control = 0, rxport = 0, control_old = 0;
     char def[NAME_LEN] = "";
     Allow al[MAX_ALLOW];
     int n_al = 0;
@@ -282,6 +287,8 @@ static int load_config(int first)
             maxv = atoi(tok[1]);
         else if (!strcmp(tok[0], "control") && nt > 1)
             control = atoi(tok[1]);
+        else if (!strcmp(tok[0], "control_old") && nt > 1)
+            control_old = atoi(tok[1]);
         else if (!strcmp(tok[0], "rxport") && nt > 1)
             rxport = atoi(tok[1]);
         else if (!strcmp(tok[0], "default") && nt > 1 && valid_name(tok[1]))
@@ -399,7 +406,8 @@ static int load_config(int first)
         }
     }
     sync_receivers(want_rx, n_want_rx, port);
-    open_control(control);
+    open_control(control, &ctl_fd, &cfg_control);
+    open_control(control_old != control ? control_old : 0, &ctl_fd_old, &cfg_control_old);
     open_rxport(rxport, port);
     return 0;
 }
@@ -874,16 +882,16 @@ static void open_rxport(int port, int shared_port)
         logf_("receivers call :%d (UDP/SRT)", port);
 }
 
-static void open_control(int port)
+static void open_control(int port, int *fdp, int *cfgp)
 {
-    if (port == cfg_control && (port == 0 || ctl_fd >= 0))
+    if (port == *cfgp && (port == 0 || *fdp >= 0))
         return;
-    if (ctl_fd >= 0) {
-        srt_epoll_remove_ssock(eid, ctl_fd);
-        close(ctl_fd);
-        ctl_fd = -1;
+    if (*fdp >= 0) {
+        srt_epoll_remove_ssock(eid, *fdp);
+        close(*fdp);
+        *fdp = -1;
     }
-    cfg_control = port;
+    *cfgp = port;
     if (port <= 0)
         return;
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
@@ -900,8 +908,8 @@ static void open_control(int port)
     fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
     int ev = SRT_EPOLL_IN;
     srt_epoll_add_ssock(eid, fd, &ev);
-    ctl_fd = fd;
-    logf_("receivers' control on :%d (UDP)", port);
+    *fdp = fd;
+    logf_(fdp == &ctl_fd ? "receivers' control on :%d (UDP)" : "the old control port :%d kept open until every receiver has moved", port);
 }
 
 static int find_rx(const char *name)
@@ -922,9 +930,12 @@ static void keep_line(char *dst, const char *src, size_t n)
     dst[i] = 0;
 }
 
-static void ctl_send(const void *buf, size_t len, const struct sockaddr_in *to)
+static void ctl_send(int sock, const void *buf, size_t len, const struct sockaddr_in *to)
 {
-    sendto(ctl_fd, buf, len, 0, (const struct sockaddr *)to, sizeof *to);
+    if (sock < 0 || (sock != ctl_fd && sock != ctl_fd_old))
+        sock = ctl_fd;             /* that socket has closed since */
+    if (sock >= 0)
+        sendto(sock, buf, len, 0, (const struct sockaddr *)to, sizeof *to);
 }
 
 static int valid_join_id(const char *s)
@@ -969,6 +980,7 @@ static void read_join(const char *id, const struct sockaddr_in *from, const char
     }
     Join *j = &joins[slot];
     j->addr = *from;                /* the last address wins: a NAT can move it */
+    j->sock = cur_sock;
     j->seen = now;
     if (j->fwd == now)
         return;                     /* at most once a second each */
@@ -983,13 +995,15 @@ static void read_join(const char *id, const struct sockaddr_in *from, const char
     fflush(stderr);
 }
 
-static void read_control(void)
+static void read_control(int fd, int port)
 {
+    cur_sock = fd;
+    cur_port = port;
     char buf[4097];
     for (int round = 0; round < 256; round++) {
         struct sockaddr_in from;
         socklen_t fl = sizeof from;
-        ssize_t n = recvfrom(ctl_fd, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &fl);
+        ssize_t n = recvfrom(fd, buf, sizeof buf - 1, 0, (struct sockaddr *)&from, &fl);
         if (n <= 0)
             return;
         buf[n] = 0;
@@ -1022,6 +1036,8 @@ static void read_control(void)
                     logf_("receiver %s: heartbeat from %s", x->name, who);
             }
             x->ctl = from;
+            x->ctl_sock = fd;
+            x->ctl_port = port;
             x->ctl_seen = now;
             x->ctl_in++;
             if (!strcmp(kind, "status")) {
@@ -1052,14 +1068,14 @@ static void read_control(void)
             }
             for (int i = 0; i < MAX_SUBS; i++)
                 if (x->subs[i].seen && now - x->subs[i].seen <= SUB_TTL)
-                    ctl_send(buf, (size_t)n, &x->subs[i].addr);
+                    ctl_send(x->subs[i].sock, buf, (size_t)n, &x->subs[i].addr);
         } else if (!strcmp(kind, "sub")) {
             char reply[80];
             int len = snprintf(reply, sizeof reply, "LXH1 %s %s\n", x ? "ok" : "no", valid_name(name) ? name : "?");
             if (!x) {
                 if (should_log(from.sin_addr.s_addr, 3002))
                     logf_("refused %s subscribing to %s: no such receiver", who, name);
-                ctl_send(reply, (size_t)len, &from);
+                ctl_send(fd, reply, (size_t)len, &from);
                 continue;
             }
             int slot = -1, oldest = 0;
@@ -1080,8 +1096,9 @@ static void read_control(void)
                 x->subs[slot].addr.sin_port != from.sin_port || x->subs[slot].addr.sin_addr.s_addr != from.sin_addr.s_addr)
                 logf_("receiver %s: managed from %s", x->name, who);
             x->subs[slot].addr = from;
+            x->subs[slot].sock = fd;
             x->subs[slot].seen = now;
-            ctl_send(reply, (size_t)len, &from);
+            ctl_send(fd, reply, (size_t)len, &from);
         } else if (!strcmp(kind, "join")) {
             read_join(name, &from, nl ? nl + 1 : "", nl ? (size_t)(n - (nl + 1 - buf)) : 0, now, who);
         } else if (!strcmp(kind, "cfg") && x && nl) {
@@ -1092,7 +1109,7 @@ static void read_control(void)
                     ok = 1;
             if (!ok || !x->ctl_seen || now - x->ctl_seen > 60)
                 continue;                  /* not subscribed, or the receiver isn't there to take it */
-            ctl_send(nl + 1, (size_t)(n - (nl + 1 - buf)), &x->ctl);
+            ctl_send(x->ctl_sock, nl + 1, (size_t)(n - (nl + 1 - buf)), &x->ctl);
             x->ctl_out++;
             logf_("receiver %s: settings or a command from %s passed on", x->name, who);
         }
@@ -1212,7 +1229,7 @@ static void command(char *line)
                 return;
             out[n++] = (unsigned char)v;
         }
-        ctl_send(out, n, &rxs[r].ctl);
+        ctl_send(rxs[r].ctl_sock, out, n, &rxs[r].ctl);
         rxs[r].ctl_out++;
     } else if (!strncmp(line, "reply ", 6)) {
         /* reply ID HEX: Lynx-Edge's answer to a receiver asking to join. */
@@ -1236,7 +1253,7 @@ static void command(char *line)
                     return;
                 out[n++] = (unsigned char)v;
             }
-            ctl_send(out, n, &joins[i].addr);
+            ctl_send(joins[i].sock, out, n, &joins[i].addr);
         }
     } else if (!strncmp(line, "quit", 4))
         stopping = 1;
@@ -1292,11 +1309,11 @@ static void stats(void)
                     nsub++;
         PUT("%s{\"name\":\"%s\",\"max\":%d,\"local\":%s,\"rx_port\":%d,"
             "\"rx_heard_s\":%ld,\"rx_status\":\"%s\",\"rx_site\":\"%s\",\"rx_managers\":%d,"
-            "\"rx_cfg\":\"%s\",\"rx_ver\":\"%s\",\"rx_tun\":\"%s\",\"rx_net\":\"%s\",\"rx_wifi\":\"%s\",\"rx_quality\":\"%s\","
+            "\"rx_cfg\":\"%s\",\"rx_ver\":\"%s\",\"rx_tun\":\"%s\",\"rx_net\":\"%s\",\"rx_wifi\":\"%s\",\"rx_ctl_port\":%d,\"rx_quality\":\"%s\","
             "\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
             first ? "" : ",", paths[p].name, paths[p].max, paths[p].udp_port ? "true" : "false", x ? x->port : 0,
             x && x->ctl_seen ? (long)(now - x->ctl_seen) : -1L, x ? x->rx_line : "", x ? x->site_line : "", nsub,
-            x ? x->cfg_line : "", x ? x->ver_line : "", x ? x->tun_line : "", x ? x->net_line : "", x ? x->wifi_line : "", x ? x->quality : "",
+            x ? x->cfg_line : "", x ? x->ver_line : "", x ? x->tun_line : "", x ? x->net_line : "", x ? x->wifi_line : "", x ? x->ctl_port : 0, x ? x->quality : "",
             (unsigned long long)paths[p].bytes_in,
             paths[p].last_data ? (long)(now - paths[p].last_data) : -1L);
         first = 0;
@@ -1360,8 +1377,8 @@ int main(int argc, char **argv)
     time_t last_stats = 0;
     while (!stopping) {
         SRTSOCKET rd[MAX_CONNS + MAX_RX + 1], wr[MAX_CONNS + MAX_RX + 1];
-        SYSSOCKET lrd[MAX_PATHS + 2];        /* local feeds, stdin, the control port */
-        int nrd = MAX_CONNS + MAX_RX + 1, nwr = MAX_CONNS + MAX_RX + 1, nlrd = MAX_PATHS + 2;
+        SYSSOCKET lrd[MAX_PATHS + 3];        /* local feeds, stdin, the control ports */
+        int nrd = MAX_CONNS + MAX_RX + 1, nwr = MAX_CONNS + MAX_RX + 1, nlrd = MAX_PATHS + 3;
         int r = srt_epoll_wait(eid, rd, &nrd, wr, &nwr, 200, lrd, &nlrd, NULL, NULL);
         pthread_mutex_lock(&mu);
         if (r > 0) {
@@ -1390,7 +1407,11 @@ int main(int argc, char **argv)
                     continue;
                 }
                 if (ctl_fd >= 0 && lrd[i] == ctl_fd) {
-                    read_control();
+                    read_control(ctl_fd, cfg_control);
+                    continue;
+                }
+                if (ctl_fd_old >= 0 && lrd[i] == ctl_fd_old) {
+                    read_control(ctl_fd_old, cfg_control_old);
                     continue;
                 }
                 for (int p = 0; p < MAX_PATHS; p++)

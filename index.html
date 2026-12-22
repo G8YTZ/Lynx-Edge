@@ -159,7 +159,8 @@
           <button class="b" onclick="addRx()">+ Receiver</button></div>
         <div class="grid" style="margin-bottom:10px"><div><label>Receivers' port (UDP)<input data-k="hub.rx_port" type="number" min="0" max="65535"></label></div>
           <div><label>Control port (UDP, 0 = off)<input data-k="hub.control_port" type="number" min="0" max="65535"></label></div>
-          <div class="wide hint" style="align-self:end">Every receiver calls the receivers' port by its name, with its own passphrase. The control port carries their heartbeat and settings, so they can be managed from here or from a Lynx. Forward both.</div></div>
+          <div class="wide"><label>Other addresses for this hub, for the receivers (separated by commas)<input id="hubAlt" placeholder="e.g. new.example.org (empty: only the public name)"></label></div>
+          <div class="wide hint" style="align-self:end">Moving this hub: add its new address here first and Save, so every receiver learns it; then move. A receiver that can't reach the hub for 4 minutes tries the next address. Every receiver calls the receivers' port by its name, with its own passphrase. The control port carries their heartbeat and settings, so they can be managed from here or from a Lynx. Forward both.</div></div>
         <div id="rxCfg"></div>
         <p class="hint">A remote receiver calls this box from anywhere, by its name and with its own passphrase: nothing needs opening where it lives. Viewers then watch it on the viewing port as <code>read:NAME</code>, and nothing else can send to that stream. To add one, run this on the receiver (a Raspberry Pi with a Minitiouner, logged in as its normal user): it shows a code, and the receiver appears at the top of the dashboard asking to join with the same code. Approve it there, and from then on its frequency, name and updates are set from this page.</p>
         <div class="url"><input readonly id="joinCmd" onclick="this.select()"><button class="b" onclick="copyUrl(this)">Copy</button></div>
@@ -360,6 +361,8 @@ function drawHub(pv) {
     <button class="b" onclick="toggleLog('hub')">${openLogs.has("hub") ? "Hide log" : "Log"}</button></div>`;
   if (pv.error) h += `<div class="meta" style="color:var(--bad)">${esc(pv.error)}</div>`;
   else if (pv.state !== "live" && pv.last_log) h += `<div class="lastlog">${esc(pv.last_log)}</div>`;
+  if (pv.control_old) h += `<div class="meta" style="color:var(--wait)">The old control port ${pv.control_old.port} stays open until every receiver is heard on the new one` +
+    (pv.control_old.waiting.length ? `: waiting for ${pv.control_old.waiting.map(esc).join(", ")}` : "") + `</div>`;
   if (!pv.streams.length) h += `<div class="none">No streams yet: name this box's stream, or add other repeaters', in Config.</div>`;
   for (const s of pv.streams) {
     const cap = s.max ? ` of ${s.max}` : "";
@@ -589,6 +592,7 @@ async function loadCfg() {
     local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, rx_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
   $("#hubStreams").value = cfg.hub.streams.map(x => x.max ? `${x.name}:${x.max}` : x.name).join(", ");
   $("#hubAllow").value = cfg.hub.publish_allow.join(", ");
+  $("#hubAlt").value = (cfg.hub.alt_hosts || []).join(", ");
   savedCtl = cfg.hub.control_port;
   document.querySelectorAll("#config [data-k]").forEach(el => {
     el.value = el.dataset.bool ? String(!!get(cfg, el.dataset.k)) : (get(cfg, el.dataset.k) ?? "");
@@ -902,10 +906,11 @@ function setMsg(t, cls = "") { const m = $("#msg"); m.textContent = t; m.classNa
 let savedCtl = null;
 async function saveCfg() {
   collect();
+  cfg.hub.alt_hosts = $("#hubAlt").value.split(",").map(x => x.trim()).filter(Boolean);
   if (savedCtl && cfg.hub.control_port !== savedCtl && cfg.hub.receivers.length &&
-      !confirm(`The control port moves from ${savedCtl} to ${cfg.hub.control_port || "off"}. Receivers only know ${savedCtl}: ` +
-               `they keep sending pictures, but can't be managed, or ask to join again, until each is visited. ` +
-               `Change it back to undo. Save anyway?`)) return;
+      !confirm(`The control port moves from ${savedCtl} to ${cfg.hub.control_port || "off"}. ${savedCtl} stays open, and each managed receiver is told the new one, ` +
+               `until every receiver has been heard on ${cfg.hub.control_port}; the dashboard shows who hasn't. ` +
+               `A receiver not managed from here can't be told, so ${savedCtl} stays open for it. Carry on?`)) return;
   try {
     await api("/api/config", {method: "POST", body: JSON.stringify(cfg, (k, v) => k === "_new" ? undefined : v)});
     for (const r of cfg.hub.receivers) for (const w of (r.manage && r.manage.wifi) || []) delete w._new;

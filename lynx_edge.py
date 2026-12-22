@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.24.0"
+VERSION = "0.25.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -157,6 +157,9 @@ def validate_hub(h: dict) -> None:
         names.append(str(st.get("name", "")))
         if int(st.get("max", 0) or 0) < 0:
             raise ValueError(f"Public viewing: viewer limit for {st.get('name')} can't be negative")
+    for a in h.get("alt_hosts") or []:
+        if not HOST_RE.match(str(a)):
+            raise ValueError(f"Remote receivers: '{a}' is not a host name or address")
     rx_ports = {}
     rxp = int(h.get("rx_port", 0) or 0)
     if rxp:
@@ -1020,6 +1023,8 @@ def write_hub_conf(h: dict) -> None:
         lines.append(f"path {st['name']} max {int(st.get('max', 0) or 0)}")
     if int(h.get("control_port", 0) or 0):
         lines.append(f"control {int(h['control_port'])}")
+    if int(h.get("control_port_old", 0) or 0):
+        lines.append(f"control_old {int(h['control_port_old'])}")
     if int(h.get("rx_port", 0) or 0):
         lines.append(f"rxport {int(h['rx_port'])}")
     for rx in h.get("receivers", []):
@@ -1159,6 +1164,9 @@ class Hub(Supervised):
                 "viewers": viewers_total, "out_mbps": round(out_mbps, 2),
                 "blocked": snap.get("blocked", 0), "streams": streams,
                 "joins": joins_view() if live else [],
+                "control_old": ({"port": int(h["control_port_old"]),
+                                 "waiting": control_old_waiting(h, by_name)}
+                                if int(h.get("control_port_old", 0) or 0) else None),
                 "error": None if live else (_hub_build["error"] if h.get("enabled") else None),
                 "last_log": st["last_log"], "restarts": st["restarts"]}
 
@@ -1191,6 +1199,11 @@ def rx_settings_body(rx: dict) -> dict:
         # hub key; the packet's signature covers them as well.
         body["wifi"] = [{"ssid": w["ssid"], **({"psk": _wifi_seal(rx["hub_key"], w["psk"])} if w.get("psk") else {})}
                         for w in m["wifi"]]
+    h = cfg.get("hub") or {}
+    if int(h.get("control_port", 0) or 0):
+        body["hub_control_port"] = int(h["control_port"])
+    if hub_addresses(h):
+        body["hub_hosts"] = hub_addresses(h)
     if isinstance(m.get("wifi_pref"), str) and rx.get("hub_key"):
         body["wifi_pref"] = m["wifi_pref"][:32]      # "" for none
     if isinstance(m.get("wifi_use"), dict) and rx.get("hub_key"):
@@ -1262,17 +1275,56 @@ def keep_old_keys(old: dict, new: dict) -> None:
         new.pop("retired_keys", None)
 
 
+HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,100}$")
+
+
+def keep_old_control(old: dict, new: dict) -> None:
+    """A new control port: the old one stays open (control_port_old) until
+    every receiver has been heard on the new one, which they are told of
+    in their settings first. Closed by manage_receivers()."""
+    if new.pop("_close_old", False):    # every receiver has moved
+        new.pop("control_port_old", None)
+        return
+    was, now_ = int(old.get("control_port", 0) or 0), int(new.get("control_port", 0) or 0)
+    pending = int(old.get("control_port_old", 0) or 0)
+    if pending and now_ not in (was, pending):
+        raise ValueError(f"Remote receivers: the move from control port {pending} isn't finished"
+                         " (see the dashboard): move it back, or wait until it is")
+    if pending and now_ == was:
+        new["control_port_old"] = pending
+        return
+    # Moved (or moved back): the port it was on stays open for those on it.
+    if was and was != now_ and old.get("receivers"):
+        new["control_port_old"] = was
+    elif int(new.get("control_port_old", 0) or 0) in (0, now_):
+        new.pop("control_port_old", None)
+
+
+def hub_addresses(h: dict) -> list:
+    """Where receivers can find this hub, first preferred: its public name,
+    then any others given (a new home it is moving to, or an old one)."""
+    out = []
+    for a in [h.get("public_host") or ""] + list(h.get("alt_hosts") or []):
+        a = str(a).strip()
+        if a and HOST_RE.match(a) and a not in out:
+            out.append(a)
+    return out[:4]
+
+
 def stamp_receivers(old: dict, new: dict) -> None:
     """A new version, the time now, for every receiver whose settings changed."""
     before = {r.get("name"): r for r in old.get("receivers", [])}
     now = int(time.time())
+    # The hub's own address or control port changed: every receiver is told.
+    hub_moved = (hub_addresses(old) != hub_addresses(new) or
+                 int(old.get("control_port", 0) or 0) != int(new.get("control_port", 0) or 0))
     for rx in new.get("receivers", []):
         m = rx.get("manage") or {}
         if not m.get("freq_khz"):
             continue
         om = (before.get(rx.get("name")) or {}).get("manage") or {}
         changed = any(str(m.get(k, "") or "") != str(om.get(k, "") or "") for k in RX_MANAGE_FIELDS)
-        changed = changed or rx.get("hub_key") != (before.get(rx.get("name")) or {}).get("hub_key")
+        changed = changed or hub_moved or rx.get("hub_key") != (before.get(rx.get("name")) or {}).get("hub_key")
         if changed or not m.get("v"):
             m["v"] = max(now, int(om.get("v", 0) or 0) + 1)
         else:
@@ -1308,12 +1360,39 @@ def rx_manage_state(rx: dict, p: dict) -> dict:
     return st
 
 
+_closing_old = {"busy": False}
+
+
+def _close_old_control() -> None:
+    try:
+        new = json.loads(json.dumps(cfg))
+        new.get("hub", {})["_close_old"] = True
+        apply_config(new)
+        hub.add_log("every receiver has moved to the new control port: the old one is closed")
+    except Exception as e:
+        hub.add_log(f"closing the old control port: {e}")
+    finally:
+        _closing_old["busy"] = False
+
+
+def control_old_waiting(h: dict, by_name: dict) -> list:
+    """Receivers not yet heard on the new control port."""
+    new = int(h.get("control_port", 0) or 0)
+    return [rx["name"] for rx in h.get("receivers", [])
+            if not (0 <= (by_name.get(rx["name"]) or {}).get("rx_heard_s", -1) <= 30
+                    and (by_name.get(rx["name"]) or {}).get("rx_ctl_port") == new)]
+
+
 def manage_receivers(snap: dict) -> None:
     """Once a second, with the hub's figures: send settings to any receiver
     behind on them, and an Update that is still waiting to take."""
     h = cfg.get("hub") or {}
     by_name = {p["name"]: p for p in snap.get("paths", [])}
     now = time.time()
+    if int(h.get("control_port_old", 0) or 0) and not _closing_old["busy"] \
+            and not control_old_waiting(h, by_name):
+        _closing_old["busy"] = True
+        threading.Thread(target=_close_old_control, daemon=True).start()
     for rx in h.get("receivers", []):
         key, name = rx.get("hub_key"), rx["name"]
         p = by_name.get(name) or {}
@@ -1572,6 +1651,7 @@ def apply_config(new: dict) -> None:
     global cfg
     validate(new)
     keep_old_keys(cfg.get("hub") or {}, new.get("hub") or {})
+    keep_old_control(cfg.get("hub") or {}, new.get("hub") or {})
     stamp_receivers(cfg.get("hub") or {}, new.get("hub") or {})
     with lock:
         old = cfg
