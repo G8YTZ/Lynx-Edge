@@ -116,8 +116,12 @@ fi
 step "Public viewing (SRT hub)"
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc pkg-config libsrt-openssl-dev >/dev/null 2>&1 \
   || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq gcc pkg-config libsrt-gnutls-dev >/dev/null 2>&1 || true
+# The hub builds its own copy of SRT (a pinned release with security fixes
+# that the distributions' public archives may not have yet): that needs these.
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake g++ libssl-dev >/dev/null 2>&1 \
+  || warn "cmake, g++ or libssl-dev could not be installed: the hub will use the system SRT library"
 if pkg-config --exists srt; then
-    ok "SRT library $(pkg-config --modversion srt) and a C compiler: Lynx-Edge builds its hub when it starts"
+    ok "SRT library $(pkg-config --modversion srt) and a C compiler: Lynx-Edge builds its hub, with its own SRT, when it starts"
 else
     warn "The SRT library could not be installed: public viewing won't be available."
 fi
