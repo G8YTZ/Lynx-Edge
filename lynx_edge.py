@@ -1196,6 +1196,7 @@ def _build_srt() -> None:
         shutil.rmtree(SRT_DIR, ignore_errors=True)
         os.replace(tmp_prefix, SRT_DIR)
         _srt_build["error"] = None
+        _hub_build["tried"] = 0.0     # rebuild now, even if the hub was built a moment ago
         hub.add_log(f"SRT {SRT_PIN['version']} built: restarting public viewing to use it")
         if hub.want:
             hub.restart()      # receivers and viewers reconnect within seconds
