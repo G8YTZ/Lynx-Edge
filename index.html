@@ -993,7 +993,6 @@ function rxRecDetail(r) {
   add("Signal quality", q.SQI != null ? `${q.SQI}%` : "");
   add("Packet errors", q.PER);
   add("Level", q["85"] != null ? `${q["85"]} dBm` : q.SSI != null ? `${q.SSI}%` : "");
-  add("AGC1 / AGC2", q["26"] != null || q["27"] != null ? `${q["26"] ?? "-"} / ${q["27"] ?? "-"}` : "");
   add("Video", q["31"]);
   add("Audio", q["34"]);
   return `<div class="hint" style="margin-bottom:2px">Reception now${TUNER_NAMES[rc.kind] ? " (" + TUNER_NAMES[rc.kind] + ")" : ""}:</div><div class="rxfig">${f.join("")}</div>`;
