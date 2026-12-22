@@ -1316,6 +1316,10 @@ class Hub(Supervised):
                        "stray_s": p.get("rx_stray_s", -1), "stray_ver": p.get("rx_stray_ver", "")[4:],
                        "latest": rx_latest((p.get("rx_ver") or p.get("rx_stray_ver") or "").split()[2:3]),
                        "net": p.get("rx_net", "")[4:], "quality": p.get("rx_quality", ""),
+                       # Why its tuner isn't working, in plain words, only
+                       # while it isn't (FLT line; none means no fault).
+                       "fault": urllib.parse.unquote(p.get("rx_flt", "")[4:]).strip()
+                       if 0 <= p.get("rx_heard_s", -1) <= 30 else "",
                        # Only from a heartbeat heard lately: an old one would say
                        # "in use" for a network the receiver has left.
                        "wifi": rx_wifi_last(rx.get("name"), p),

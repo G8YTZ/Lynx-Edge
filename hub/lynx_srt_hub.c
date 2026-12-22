@@ -79,6 +79,7 @@
 #define LINE_LEN  96
 #define WIFI_LEN  1024
 #define UPD_LEN   320
+#define FLT_LEN   400                  /* "FLT why": its tuner isn't working, %-encoded */
 #define PAYLOAD   1316                 /* 7 TS packets, the SRT live default */
 #define NAME_LEN  33
 
@@ -136,6 +137,7 @@ typedef struct {
     char site_line[LINE_LEN];
     char cfg_line[LINE_LEN], ver_line[LINE_LEN], tun_line[LINE_LEN], net_line[LINE_LEN];
     char upd_line[UPD_LEN];            /* "UPD at result msg": how its last Update went */
+    char flt_line[FLT_LEN];            /* "FLT why", only while its tuner isn't working */
     char wifi_line[WIFI_LEN];          /* "WIFI v now have,have": its Wi-Fi networks, names %-encoded */
     char quality[LINE_LEN * 2];        /* its quality lines, joined with spaces */
     Sub subs[MAX_SUBS];
@@ -1078,6 +1080,7 @@ static void read_control(int fd, int port)
             x->ctl_seen = now;
             x->ctl_in++;
             if (!strcmp(kind, "status")) {
+                x->flt_line[0] = 0;            /* no FLT line: no fault */
                 for (char *l = nl; l && *l; l = strchr(l + 1, '\n')) {
                     char *t = l + 1;
                     if (!strncmp(t, "RX1 ", 4))
@@ -1096,6 +1099,8 @@ static void read_control(int fd, int port)
                         keep_line(x->wifi_line, t, WIFI_LEN);
                     else if (!strncmp(t, "UPD ", 4))
                         keep_line(x->upd_line, t, UPD_LEN);
+                    else if (!strncmp(t, "FLT ", 4))
+                        keep_line(x->flt_line, t, FLT_LEN);
                 }
             } else if (nl) {
                 size_t q = 0;
@@ -1356,11 +1361,11 @@ static void stats(void)
         PUT("%s{\"name\":\"%s\",\"max\":%d,\"local\":%s,\"rx_port\":%d,"
             "\"rx_heard_s\":%ld,\"rx_status\":\"%s\",\"rx_site\":\"%s\",\"rx_managers\":%d,"
             "\"rx_cfg\":\"%s\",\"rx_ver\":\"%s\",\"rx_tun\":\"%s\",\"rx_net\":\"%s\",\"rx_wifi\":\"%s\",\"rx_ctl_port\":%d,\"rx_quality\":\"%s\","
-            "\"rx_upd\":\"%s\",\"rx_stray_s\":%ld,\"rx_stray_ver\":\"%s\",\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
+            "\"rx_upd\":\"%s\",\"rx_flt\":\"%s\",\"rx_stray_s\":%ld,\"rx_stray_ver\":\"%s\",\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
             first ? "" : ",", paths[p].name, paths[p].max, paths[p].udp_port ? "true" : "false", x ? x->port : 0,
             x && x->ctl_seen ? (long)(now - x->ctl_seen) : -1L, x ? x->rx_line : "", x ? x->site_line : "", nsub,
             x ? x->cfg_line : "", x ? x->ver_line : "", x ? x->tun_line : "", x ? x->net_line : "", x ? x->wifi_line : "", x ? x->ctl_port : 0, x ? x->quality : "",
-            x ? x->upd_line : "", x && x->stray_seen ? (long)(now - x->stray_seen) : -1L, x ? x->stray_ver : "",
+            x ? x->upd_line : "", x ? x->flt_line : "", x && x->stray_seen ? (long)(now - x->stray_seen) : -1L, x ? x->stray_ver : "",
             (unsigned long long)paths[p].bytes_in,
             paths[p].last_data ? (long)(now - paths[p].last_data) : -1L);
         first = 0;

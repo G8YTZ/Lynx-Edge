@@ -469,6 +469,7 @@ function drawHub(pv) {
       }
       if (heard && (r.tuner || r.quality || r.net))
         h += `<div class="meta">${r.tuner ? esc(TUNER_NAMES[String(r.tuner).trim().toLowerCase()] || r.tuner) : ""}${r.net ? " · network " + esc(r.net) : ""}${r.quality ? " · " + esc(r.quality) : ""}</div>`;
+      if (heard && r.fault) h += `<div class="meta" style="color:var(--bad)"><b>Tuner fault:</b> ${esc(r.fault)}</div>`;
       if (strayNote(r)) h += `<div class="meta" style="color:var(--wait)">${strayNote(r)}</div>`;
       const m = r.manage || {};
       if (m.state && m.state !== "off")
@@ -966,6 +967,8 @@ function rxRecLine(rc) {
 }
 function rxRecDetail(r) {
   const rc = rxReception(r), h = rxLive[r.name];
+  if (h && h.fault && h.heard_s >= 0 && h.heard_s <= 30)
+    return `<div class="hint">Reception: <b style="color:var(--bad)">tuner fault: ${esc(h.fault)}</b></div>`;
   if (!rc) return `<div class="hint">Reception: ${!h || h.heard_s < 0 ? "not heard from yet" : `no heartbeat for ${fmtAge(h.heard_s)}, so no figures`}.</div>`;
   const q = rc.q, f = [];
   const add = (label, v) => { if (v != null && v !== "") f.push(`<div>${label} <b>${esc(String(v))}</b></div>`); };
@@ -995,11 +998,12 @@ function rxSummary(r, i) {
   // software. Nothing is cut off: the second line wraps instead.
   const h = rxLive[r.name], m = r.manage || {}, heard = h && h.heard_s >= 0 && h.heard_s <= 30;
   const air = rxAir[r.name];
-  const st = !h ? ["", "not heard"] : air ? ["live", "on air"] : heard ? ["waiting", "no signal"] : ["retrying", "no heartbeat"];
+  const fault = heard && h.fault ? h.fault : "";
+  const st = !h ? ["", "not heard"] : fault ? ["retrying", "tuner fault"] : air ? ["live", "on air"] : heard ? ["waiting", "no signal"] : ["retrying", "no heartbeat"];
   const wf = h && h.wifi && !h.wifi.stale_s ? h.wifi : null;
   const tk = rxTuner(r);
   const bits = [
-    rxRecLine(rxReception(r)),
+    fault ? `<b style="color:var(--bad)">${esc(fault)}</b>` : rxRecLine(rxReception(r)),
     m.freq_khz ? `${(m.freq_khz / 1000).toFixed(3)} MHz · ${srText(tk, m.sr)}` : r.hub_key ? "tuning not set" : "not managed here",
     wf && wf.now ? `Wi-Fi ${esc(wf.now)}${wf.seen && wf.seen[wf.now] != null ? ` ${wf.seen[wf.now]} dBm` : ""}` : "",
     h && rxRunning(h) ? "version " + esc(rxRunning(h)) + (h.latest && h.latest.sha && h.latest.sha !== rxRunning(h) ? " (newer: " + esc(h.latest.sha) + ")" : "") : "",
