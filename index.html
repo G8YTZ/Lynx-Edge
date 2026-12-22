@@ -692,7 +692,8 @@ function drawRxCfg() {
       <div><label>Stream name<input data-rx="${i}" data-f="name" value="${esc(r.name)}" placeholder="e.g. rx-g4xyz"></label></div>
       <div><label>Owner or place<input data-rx="${i}" data-f="label" value="${esc(r.label || "")}" placeholder="e.g. G4XYZ Crowborough"></label></div>
       ${r.port && r.port !== cfg.hub.rx_port ? `<div><label>Its own port (UDP, 0 = the receivers' port)<input data-rx="${i}" data-f="port" type="number" min="0" max="65535" value="${r.port}"></label></div>` : ""}
-      <div><label>Passphrase<input data-rx="${i}" data-f="passphrase" value="${esc(r.passphrase)}"></label></div>
+      <div><label>Passphrase<span style="display:flex;gap:6px"><input data-rx="${i}" data-f="passphrase" type="${rxShown.has(i) ? "text" : "password"}" autocomplete="off" value="${esc(r.passphrase)}">
+        <button class="b" style="white-space:nowrap" onclick="rxShow(${i})">${rxShown.has(i) ? "Hide" : "Show"}</button></span></label></div>
       <div><label>Viewer limit (0 = none)<input data-rx="${i}" data-f="max" type="number" min="0" value="${r.max || 0}"></label></div>
       <div style="align-self:end"><button class="b" onclick="newRxPass(${i})">New passphrase</button>
         <button class="b" onclick="delRx(${i})">Delete</button></div>
@@ -713,6 +714,7 @@ function drawRxCfg() {
 }
 function rxPortOf(r) { return r.port && r.port !== cfg.hub.rx_port ? r.port : cfg.hub.rx_port; }
 function rxConf(r) {
+  if (!rxShown.has(cfg.hub.receivers.indexOf(r))) return "Press Show beside the passphrase to see these.";
   return `LYNX_HOST="${cfg.hub.public_host || "THIS-ADDRESS"}"\nTRANSPORT="srt"\nSRT_PORT="${rxPortOf(r)}"\n` +
     `HUB_NAME="${r.name}"\nSRT_PASSPHRASE="${r.passphrase}"\nHUB_CONTROL_PORT="${cfg.hub.control_port}"\n` +
     (r.hub_key ? `HUB_KEY="${r.hub_key}"\n` : "");
@@ -728,10 +730,13 @@ function newRxKey(i) {
   if (!confirm("A new hub key: the receiver needs it in its conf before this page can manage it again. Carry on?")) return;
   collect(); cfg.hub.receivers[i].hub_key = newPassphrase() + newPassphrase(); drawRxCfg();
 }
+// Passphrases are hidden until asked for: they ended up in screenshots.
+const rxShown = new Set();
+function rxShow(i) { collect(); rxShown.has(i) ? rxShown.delete(i) : rxShown.add(i); drawRxCfg(); }
 function rxHint(r) {
   const host = esc(cfg.hub.public_host || "THIS-ADDRESS");
   const own = r.port && r.port !== cfg.hub.rx_port;
-  return `The receiver calls <code>srt://${host}:${esc(String(rxPortOf(r)))}?${own ? "" : "streamid=publish:" + esc(r.name) + "&"}passphrase=${esc(r.passphrase)}</code>` +
+  return `The receiver calls <code>srt://${host}:${esc(String(rxPortOf(r)))}?${own ? "" : "streamid=publish:" + esc(r.name) + "&"}passphrase=${rxShown.has(cfg.hub.receivers.indexOf(r)) ? esc(r.passphrase) : "••••••"}</code>` +
     ` · viewers open <code>srt://${host}:${esc(String(cfg.hub.port))}?streamid=read:${esc(r.name)}</code>` +
     (cfg.hub.enabled ? "" : ` · <b style="color:var(--wait)">Public viewing is Off: nothing is listening for it yet</b>`);
 }
