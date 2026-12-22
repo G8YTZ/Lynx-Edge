@@ -140,6 +140,10 @@ else
     ok "Downloaded the latest Lynx-Edge from GitHub"
 fi
 chmod +x "$DIR/install.sh"
+# The branch the page's Update follows from now on.
+if [ -n "${LYNX_EDGE_BRANCH:-}" ] || [ ! -f "$DIR/BRANCH" ]; then
+    echo "$BRANCH" > "$DIR/BRANCH"
+fi
 NEWCFG=""
 if [ ! -f "$DIR/lynx_edge_config.json" ]; then
     cp "$DIR/lynx_edge_config.example.json" "$DIR/lynx_edge_config.json"

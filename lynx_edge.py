@@ -43,15 +43,36 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.28.0"
+VERSION = "0.28.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
 FANOUT_BASE_PORT = 10001
 METER_PORT = 10000              # ingest also feeds this port so Lynx-Edge can measure the input rate
 NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-UPDATE_VERSION_URL = "https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/main/lynx_edge.py"
-UPDATE_ZIP_URL = "https://github.com/G8YTZ/Lynx-Edge/archive/refs/heads/main.zip"
+# The branch this copy follows for Update: written by install.sh (and by each
+# Update) as BRANCH beside this file. Without one, the branch this code was
+# released on, so a box installed from a test branch before BRANCH existed
+# isn't told the main line is "newest" (BATC hub, 22 Dec 2026). Set
+# RELEASE_BRANCH to "main" when this is merged there.
+RELEASE_BRANCH = "remote-rx-hub"
+BRANCH_FILE = Path(__file__).resolve().parent / "BRANCH"
+
+
+def update_branch() -> str:
+    try:
+        b = BRANCH_FILE.read_text().strip()
+        if re.match(r"^[A-Za-z0-9._-]{1,100}$", b):
+            return b
+    except OSError:
+        pass
+    return RELEASE_BRANCH
+
+
+def _raw(name: str) -> str:
+    return f"https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/{update_branch()}/{name}"
+
+
 UPDATE_FILES = ["lynx_edge.py", "index.html", "lynx_edge_config.example.json",
                 "README.md", "install.ps1", "install.sh", "start_lynx_edge.bat",
                 "hub/lynx_srt_hub.c"]
@@ -976,7 +997,7 @@ def hub_bin():
     if not HUB_SRC.exists():
         # An update from v0.12 or earlier doesn't know about this file: fetch it.
         try:
-            url = UPDATE_VERSION_URL.rsplit("/", 1)[0] + "/hub/lynx_srt_hub.c"
+            url = _raw("hub/lynx_srt_hub.c")
             with urllib.request.urlopen(url, timeout=20) as r:
                 src = r.read()
             HUB_DIR.mkdir(exist_ok=True)
@@ -1799,14 +1820,15 @@ def check_update(force: bool = False) -> dict:
     now = time.time()
     if force or now - _update_cache["checked"] > 600:
         try:
-            src = _fetch(cfg.get("update_version_url", UPDATE_VERSION_URL)).decode("utf-8", "replace")
+            # A fresh copy, not one GitHub's cache kept for five minutes.
+            src = _fetch(cfg.get("update_version_url") or _raw(f"lynx_edge.py?t={int(now)}")).decode("utf-8", "replace")
             m = re.search(r'^VERSION = "([^"]+)"', src, re.M)
             _update_cache.update(latest=m.group(1) if m else None, error=None if m else "no version found")
         except Exception as e:
             _update_cache.update(error=str(e))
         _update_cache["checked"] = now
     latest = _update_cache["latest"]
-    return {"current": VERSION, "latest": latest, "error": _update_cache["error"],
+    return {"current": VERSION, "latest": latest, "error": _update_cache["error"], "branch": update_branch(),
             "available": bool(latest) and _vtuple(latest) > _vtuple(VERSION)}
 
 
@@ -1823,7 +1845,8 @@ def udp_buffer_low() -> bool:
 
 
 def apply_update() -> str:
-    data = _fetch(cfg.get("update_zip_url", UPDATE_ZIP_URL), timeout=60)
+    data = _fetch(cfg.get("update_zip_url") or
+                  f"https://github.com/G8YTZ/Lynx-Edge/archive/refs/heads/{update_branch()}.zip", timeout=60)
     z = zipfile.ZipFile(io.BytesIO(data))
     root = z.namelist()[0].split("/")[0]
     new = {}
