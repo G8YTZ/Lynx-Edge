@@ -78,6 +78,7 @@
 #define SUB_TTL   30                   /* seconds a subscription lasts unless renewed */
 #define LINE_LEN  96
 #define WIFI_LEN  1024
+#define UPD_LEN   320
 #define PAYLOAD   1316                 /* 7 TS packets, the SRT live default */
 #define NAME_LEN  33
 
@@ -123,9 +124,18 @@ typedef struct {
     struct sockaddr_in ctl;            /* where its heartbeat comes from (through its NAT) */
     int ctl_sock, ctl_port;            /* the control socket it came in on, and that socket's port */
     time_t ctl_seen;
+    /* A heartbeat with its name from somewhere its SRT isn't (carrier NAT,
+     * and a receiver too old to carry its token): not believed for the page,
+     * but a signed Update can still go there, so an old receiver behind such
+     * a NAT is not stranded on old software (22 Dec 2026). */
+    struct sockaddr_in stray;
+    int stray_sock;
+    time_t stray_seen;
+    char stray_ver[LINE_LEN];
     char rx_line[LINE_LEN];            /* its last "RX1 ..." and "SITE ..." lines, for the web page */
     char site_line[LINE_LEN];
     char cfg_line[LINE_LEN], ver_line[LINE_LEN], tun_line[LINE_LEN], net_line[LINE_LEN];
+    char upd_line[UPD_LEN];            /* "UPD at result msg": how its last Update went */
     char wifi_line[WIFI_LEN];          /* "WIFI v now have,have": its Wi-Fi networks, names %-encoded */
     char quality[LINE_LEN * 2];        /* its quality lines, joined with spaces */
     Sub subs[MAX_SUBS];
@@ -1048,6 +1058,14 @@ static void read_control(int fd, int port)
             if (c < 0 || (!by_tok && conns[c].ip != from.sin_addr.s_addr)) {
                 if (should_log(from.sin_addr.s_addr, 3001))
                     logf_("ignored %s's heartbeat from %s: not where that receiver's SRT comes from", name, who);
+                if (x && c >= 0 && !strcmp(kind, "status")) {
+                    x->stray = from;
+                    x->stray_sock = fd;
+                    x->stray_seen = now;
+                    for (char *l = nl; l && *l; l = strchr(l + 1, '\n'))
+                        if (!strncmp(l + 1, "VER ", 4))
+                            keep_line(x->stray_ver, l + 1, LINE_LEN);
+                }
                 continue;
             }
             if (x->ctl.sin_port != from.sin_port || x->ctl.sin_addr.s_addr != from.sin_addr.s_addr) {
@@ -1076,6 +1094,8 @@ static void read_control(int fd, int port)
                         keep_line(x->net_line, t, LINE_LEN);
                     else if (!strncmp(t, "WIFI ", 5))
                         keep_line(x->wifi_line, t, WIFI_LEN);
+                    else if (!strncmp(t, "UPD ", 4))
+                        keep_line(x->upd_line, t, UPD_LEN);
                 }
             } else if (nl) {
                 size_t q = 0;
@@ -1236,7 +1256,10 @@ static void command(char *line)
         const char *hex = line + 5 + off;
         int r = find_rx(name);
         size_t hl = strlen(hex);
-        if (r < 0 || ctl_fd < 0 || !rxs[r].ctl_seen || time(NULL) - rxs[r].ctl_seen > 60 || hl % 2 || hl > 8000) {
+        time_t now = time(NULL);
+        int fresh = r >= 0 && rxs[r].ctl_seen && now - rxs[r].ctl_seen <= 60;
+        int stray = r >= 0 && !fresh && rxs[r].stray_seen && now - rxs[r].stray_seen <= 60;
+        if (r < 0 || ctl_fd < 0 || !(fresh || stray) || hl % 2 || hl > 8000) {
             logf_("receiver %s: nothing sent (not heard from lately)", name);
             return;
         }
@@ -1248,7 +1271,11 @@ static void command(char *line)
                 return;
             out[n++] = (unsigned char)v;
         }
-        ctl_send(rxs[r].ctl_sock, out, n, &rxs[r].ctl);
+        /* Signed, so only that receiver can act on it, wherever it goes. */
+        if (fresh)
+            ctl_send(rxs[r].ctl_sock, out, n, &rxs[r].ctl);
+        else
+            ctl_send(rxs[r].stray_sock, out, n, &rxs[r].stray);
         rxs[r].ctl_out++;
     } else if (!strncmp(line, "reply ", 6)) {
         /* reply ID HEX: Lynx-Edge's answer to a receiver asking to join. */
@@ -1304,7 +1331,7 @@ static void read_stdin(void)
 
 static void stats(void)
 {
-    static char out[65536];
+    static char out[262144];          /* 30 receivers with full Wi-Fi lines and viewers */
     size_t o = 0;
     time_t now = time(NULL);
 #define PUT(...) do { if (o < sizeof out) o += (size_t)snprintf(out + o, sizeof out - o, __VA_ARGS__); } while (0)
@@ -1329,10 +1356,11 @@ static void stats(void)
         PUT("%s{\"name\":\"%s\",\"max\":%d,\"local\":%s,\"rx_port\":%d,"
             "\"rx_heard_s\":%ld,\"rx_status\":\"%s\",\"rx_site\":\"%s\",\"rx_managers\":%d,"
             "\"rx_cfg\":\"%s\",\"rx_ver\":\"%s\",\"rx_tun\":\"%s\",\"rx_net\":\"%s\",\"rx_wifi\":\"%s\",\"rx_ctl_port\":%d,\"rx_quality\":\"%s\","
-            "\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
+            "\"rx_upd\":\"%s\",\"rx_stray_s\":%ld,\"rx_stray_ver\":\"%s\",\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
             first ? "" : ",", paths[p].name, paths[p].max, paths[p].udp_port ? "true" : "false", x ? x->port : 0,
             x && x->ctl_seen ? (long)(now - x->ctl_seen) : -1L, x ? x->rx_line : "", x ? x->site_line : "", nsub,
             x ? x->cfg_line : "", x ? x->ver_line : "", x ? x->tun_line : "", x ? x->net_line : "", x ? x->wifi_line : "", x ? x->ctl_port : 0, x ? x->quality : "",
+            x ? x->upd_line : "", x && x->stray_seen ? (long)(now - x->stray_seen) : -1L, x ? x->stray_ver : "",
             (unsigned long long)paths[p].bytes_in,
             paths[p].last_data ? (long)(now - paths[p].last_data) : -1L);
         first = 0;

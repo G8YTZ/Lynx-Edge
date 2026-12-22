@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.27.2"
+VERSION = "0.28.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1147,6 +1147,11 @@ class Hub(Supervised):
                        "heard_s": p.get("rx_heard_s", -1), "status": p.get("rx_status", ""),
                        "site": p.get("rx_site", ""), "managers": p.get("rx_managers", 0),
                        "version": p.get("rx_ver", "")[4:], "tuner": p.get("rx_tun", "")[4:],
+                       # Heartbeats with its name from an address its SRT isn't
+                       # on: an old receiver behind carrier NAT (no token yet).
+                       "upd": rx_upd_view(p.get("rx_upd", "")) if 0 <= p.get("rx_heard_s", -1) <= 30 else None,
+                       "stray_s": p.get("rx_stray_s", -1), "stray_ver": p.get("rx_stray_ver", "")[4:],
+                       "latest": rx_latest((p.get("rx_ver") or p.get("rx_stray_ver") or "").split()[2:3]),
                        "net": p.get("rx_net", "")[4:], "quality": p.get("rx_quality", ""),
                        # Only from a heartbeat heard lately: an old one would say
                        # "in use" for a network the receiver has left.
@@ -1245,7 +1250,26 @@ def rx_wifi_view(line: str):
             "proven": proven if len(f) > 6 else None,
             "kept": [un(t) for t in f[7].split(",")] if len(f) > 7 and f[7] != "-" else [],
             "auth": _pairs(f[8], un) if len(f) > 8 else None,
-            "tests": _pairs(f[9], un) if len(f) > 9 else {}}
+            "tests": _pairs(f[9], un) if len(f) > 9 else {},
+            "last": _wifi_last(f[10], un) if len(f) > 10 else None}
+
+
+def _wifi_last(field: str, un):
+    """what:ssid:result:unixtime[:other]: the last thing asked of its Wi-Fi."""
+    t = field.split(":")
+    if field == "-" or len(t) < 4 or not t[3].isdigit():
+        return None
+    return {"what": un(t[0])[:10], "ssid": un(t[1])[:32], "result": un(t[2])[:12],
+            "ago": max(0, int(time.time()) - int(t[3])), "other": un(t[4])[:80] if len(t) > 4 else ""}
+
+
+def rx_upd_view(line: str):
+    """"UPD at result msg": how its last Update went, by its own account."""
+    f = line.split(" ", 3)
+    if len(f) < 4 or f[0] != "UPD" or not f[1].isdigit():
+        return None
+    return {"ago": max(0, int(time.time()) - int(f[1])), "result": f[2][:10],
+            "msg": urllib.parse.unquote(f[3])[:160] if f[3] != "-" else ""}
 
 
 def _pairs(field: str, un) -> dict:
@@ -1366,6 +1390,32 @@ def _rx_cfg_version(p: dict):
     return int(v) if v.isdigit() else None
 
 
+RX_REPO_API = "https://api.github.com/repos/G8YTZ/lynx-datv-receiver/commits/"
+_rx_latest = {}          # branch -> {"sha", "subject", "at", "checked", "error"}
+
+
+def _rx_latest_fetch(branch: str) -> None:
+    e = _rx_latest[branch]
+    try:
+        j = json.loads(_fetch(RX_REPO_API + urllib.parse.quote(branch, safe="")))
+        e.update(sha=j["sha"][:7], subject=(j["commit"]["message"] or "").splitlines()[0][:120],
+                 at=j["commit"]["committer"]["date"], error=None)
+    except Exception as ex:
+        e["error"] = str(ex)[:120]
+
+
+def rx_latest(branch_list) -> dict:
+    """The newest receiver software on its branch, from GitHub, checked at
+    most every 10 minutes and never on the page's own time."""
+    branch = branch_list[0] if branch_list and re.match(r"^[A-Za-z0-9._/-]{1,100}$", branch_list[0]) \
+        else "remote-rx-hub"
+    e = _rx_latest.setdefault(branch, {"checked": 0})
+    if time.time() - e["checked"] > 600:
+        e["checked"] = time.time()
+        threading.Thread(target=_rx_latest_fetch, args=(branch,), daemon=True).start()
+    return {"branch": branch, **{k: e.get(k) for k in ("sha", "subject", "at", "error")}}
+
+
 def rx_manage_state(rx: dict, p: dict) -> dict:
     m = rx.get("manage") or {}
     if not rx.get("hub_key"):
@@ -1374,7 +1424,8 @@ def rx_manage_state(rx: dict, p: dict) -> dict:
     want = int(m.get("v", 0) or 0)
     upd = _rx_update.get(rx["name"])
     st = {"want": want, "have": have,
-          "update": ({"ref": upd["ref"], "result": upd.get("result"), "busy": time.time() < upd["until"]}
+          "update": ({"ref": upd["ref"], "result": upd.get("result"), "busy": time.time() < upd["until"],
+                      "at": upd["v"], "sent": upd.get("count", 0), "from_ver": upd["from_ver"]}
                      if upd else None)}
     if not m.get("freq_khz"):
         st["state"] = "nothing to send"
@@ -1426,25 +1477,34 @@ def manage_receivers(snap: dict) -> None:
         key, name = rx.get("hub_key"), rx["name"]
         p = by_name.get(name) or {}
         heard = 0 <= p.get("rx_heard_s", -1) <= 10
-        if not key or not heard:
+        if not key:
             continue
         m = rx.get("manage") or {}
         have = _rx_cfg_version(p)
-        if m.get("freq_khz") and have is not None and have < int(m.get("v", 0) or 0) \
+        if heard and m.get("freq_khz") and have is not None and have < int(m.get("v", 0) or 0) \
                 and now - _rx_sent.get(name, 0) >= 5:
             _rx_sent[name] = now
             hub.send(f"send {name} {_signed(RX_CFG_MAGIC, rx_settings_body(rx), key).hex()}")
             hub.add_log(f"receiver {name}: settings v{m['v']} sent (it has v{have})")
         upd = _rx_update.get(name)
-        if upd and not upd.get("result"):
-            ver = (p.get("rx_ver") or "")[4:]
-            if ver and ver != upd["from_ver"]:
-                upd["result"] = f"now running {ver}"
-                hub.add_log(f"receiver {name}: {upd['result']}")
+        if upd:
+            ver = (p.get("rx_ver") or "")[4:].split(" ")[0] if heard else ""
+            stray = 0 <= p.get("rx_stray_s", -1) <= 10
+            if ver and ver != upd["from_ver"].split(" ")[0]:
+                # Also after it was given up on: a Pi Zero can take longer.
+                if not (upd.get("result") or "").startswith("now running"):
+                    upd["result"] = f"now running {ver}"
+                    hub.add_log(f"receiver {name}: {upd['result']}")
+            elif upd.get("result"):
+                pass
             elif now >= upd["until"]:
-                upd["result"] = "no change after two minutes: see its journal"
-            elif now - upd.get("sent", 0) >= 10:
+                upd["result"] = (f"sent {upd.get('count', 0)} times, but it still runs {upd['from_ver'] or 'the old version'}: "
+                                 "its journal says why (journalctl -u lynx-slave | grep update)" if upd.get("count")
+                                 else "never sent: nothing heard from the receiver in 5 minutes, so the hub has nowhere to send it")
+                hub.add_log(f"receiver {name}: update {upd['result']}")
+            elif (heard or stray) and now - upd.get("sent", 0) >= 10:
                 upd["sent"] = now
+                upd["count"] = upd.get("count", 0) + 1
                 hub.send(f"send {name} {_signed(RX_UPD_MAGIC, {'v': upd['v'], 'cmd': 'update', 'ref': upd['ref']}, key).hex()}")
 
 
@@ -2550,8 +2610,8 @@ def api_rx_update(name: str, ref: str = "remote-rx-hub"):
     if not re.match(r"^[A-Za-z0-9._/-]{1,100}$", ref):
         raise HTTPException(400, "a branch name, such as remote-rx-hub")
     p = next((x for x in hub.snapshot.get("paths", []) if x["name"] == name), {})
-    _rx_update[name] = {"v": int(time.time()), "ref": ref, "until": time.time() + 120,
-                        "from_ver": (p.get("rx_ver") or "")[4:], "result": None, "sent": 0}
+    _rx_update[name] = {"v": int(time.time()), "ref": ref, "until": time.time() + 300,
+                        "from_ver": (p.get("rx_ver") or p.get("rx_stray_ver") or "")[4:], "result": None, "sent": 0}
     hub.add_log(f"receiver {name}: asked to update to {ref}")
     return {"ok": True}
 

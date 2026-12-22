@@ -382,15 +382,13 @@ function drawHub(pv) {
         h += `<div class="meta">Wi-Fi <span class="badge live">In use</span> <b>${esc(r.wifi.now)}</b>${dbm != null ? ` · ${dbm} dBm` : ""}` +
           (r.wifi.have.length > 1 ? ` · ${r.wifi.have.length - 1} other network${r.wifi.have.length > 2 ? "s" : ""} known` : "") + `</div>`;
       }
-      if (heard && (r.version || r.tuner || r.quality))
-        h += `<div class="meta">${r.tuner ? esc(r.tuner) + " · " : ""}${r.version ? "version " + esc(r.version) : ""}${r.net ? " · network " + esc(r.net) : ""}${r.quality ? " · " + esc(r.quality) : ""}</div>`;
+      if (heard && (r.tuner || r.quality || r.net))
+        h += `<div class="meta">${r.tuner ? esc(r.tuner) : ""}${r.net ? " · network " + esc(r.net) : ""}${r.quality ? " · " + esc(r.quality) : ""}</div>`;
+      if (strayNote(r)) h += `<div class="meta" style="color:var(--wait)">${strayNote(r)}</div>`;
       const m = r.manage || {};
-      if (m.state && m.state !== "off") {
-        const u = m.update;
-        h += `<div class="meta">Managed here: settings <b>${esc(m.state)}</b>${m.have != null ? ` (it has v${m.have}, this page v${m.want})` : ""}
-          ${u ? ` · update to ${esc(u.ref)}: ${esc(u.result || (u.busy ? "sending" : "sent"))}` : ""}
-          <button class="b" onclick="rxUpdate('${esc(s.name)}')">Update…</button></div>`;
-      }
+      if (m.state && m.state !== "off")
+        h += `<div class="meta">Managed here: settings <b>${esc(m.state)}</b>${m.have != null ? ` (it has v${m.have}, this page v${m.want})` : ""}</div>`;
+      h += `<div class="meta">${rxSoftware(s.name, r)}</div>`;
     }
     else if (!s.local) h += `<div class="meta">Sent in from another repeater as a caller to port ${pv.port}, stream ID <b>${esc(s.publish_id)}</b></div>`;
     if (s.viewers.length) {
@@ -466,8 +464,36 @@ function copyUrl(btn) {
   else { document.execCommand("copy"); done(); }
 }
 function rxUpdate(name) {
-  const ref = prompt(`Update ${name} to which branch?`, "remote-rx-hub");
-  if (ref) act(`/api/hub/receiver/${encodeURIComponent(name)}/update?ref=${encodeURIComponent(ref)}`);
+  const r = rxLive[name] || {}, l = r.latest || {}, ref = l.branch || "remote-rx-hub";
+  if (!confirm(`Update ${name} to the newest ${ref}${l.sha ? ` (${l.sha})` : ""}? It restarts, so the picture drops for about half a minute. ` +
+    `If the new version can't reach this hub within 10 minutes it goes back to the one it runs now.`)) return;
+  act(`/api/hub/receiver/${encodeURIComponent(name)}/update?ref=${encodeURIComponent(ref)}`);
+}
+// Its software: what it runs, the newest there is, Update, and how the last
+// Update went (Justin, 22 Dec 2026: on its settings as well as the dashboard).
+function rxRunning(r) {
+  const heard = r && r.heard_s >= 0 && r.heard_s <= 30;
+  return ((heard ? r.version : "") || (r && r.stray_s >= 0 && r.stray_s <= 30 ? r.stray_ver : "") || "").split(" ")[0];
+}
+function rxSoftware(name, r) {
+  if (!r) return "Software: not heard from yet";
+  const run = rxRunning(r), l = r.latest || {}, m = r.manage || {}, u = m.update, up = r.upd;
+  const managed = m.state && m.state !== "off";
+  let t = `Software: ${run ? `running <b>${esc(run)}</b>` : "not known (no heartbeat)"}`;
+  if (l.sha) t += run && l.sha === run ? " · <span class=\"badge live wbadge\">Up to date</span>"
+    : ` · newest <b>${esc(l.sha)}</b>${l.at ? ` of ${esc(new Date(l.at).toLocaleString("en-GB", {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"}))}` : ""}` +
+      (l.subject ? ` <span class="hint">(${esc(l.subject)})</span>` : "");
+  else if (l.error) t += ` · newest not known (${esc(l.error)})`;
+  if (managed) t += ` <button class="b" onclick="rxUpdate('${esc(name)}')"${run && l.sha === run ? " title=\"already up to date\"" : ""}>Update</button>`;
+  if (u && Date.now() / 1000 - u.at < 3600) t += `<br>Update asked ${fmtAge(Math.max(0, Math.round(Date.now() / 1000 - u.at)))} ago: ${esc(u.result || (u.busy ? (u.sent ? `sent ${u.sent} time${u.sent === 1 ? "" : "s"}, waiting for it to restart` : "waiting to hear from it") : "sent"))}`;
+  if (up) t += `<br>Its own account of its last Update (${fmtAge(up.ago)} ago): ${esc({ok: "done", refused: "refused", back: "went back", failed: "FAILED"}[up.result] || up.result)}${up.msg ? ": " + esc(up.msg) : ""}`;
+  return t;
+}
+function strayNote(r) {
+  const heard = r.heard_s >= 0 && r.heard_s <= 30;
+  if (heard || !(r.stray_s >= 0 && r.stray_s <= 30)) return "";
+  return `Its heartbeat arrives from a different address than its stream (carrier NAT, as on Starlink), and its software is too old ` +
+    `to prove the heartbeat is its own, so this page can't show its state. Update it: the Update can still reach it there.`;
 }
 function hubAct(action, id, addr) {
   if (action === "block" && !confirm(`Disconnect ${addr} and refuse that address for an hour?`)) return;
@@ -720,6 +746,7 @@ function drawRxCfg() {
       <div><label>Locator<input data-rx="${i}" data-m="locator" value="${esc(r.manage?.locator || "")}" placeholder="e.g. IO91XK"></label></div>
       <div><label>SRT latency ms (blank = its own)<input data-rx="${i}" data-m="srt_latency" type="number" min="20" max="8000" value="${r.manage?.srt_latency ?? ""}"></label></div>
       <div style="align-self:end"><button class="b" onclick="newRxKey(${i})">New hub key</button></div>
+      <div class="wide hint" id="rxsw-${i}">${rxSoftware(r.name, rxLive[r.name])}</div>
       ${wifiRows(r, i)}
       <details class="wide"><summary class="hint" style="cursor:pointer">Its settings by hand (instead of the join command)</summary>
         <pre class="log" style="display:block">${esc(rxConf(r))}</pre></details>` : ""}
@@ -867,6 +894,22 @@ function wifiWords(wf, ssid, known) {
     password: "password refused", nojoin: "couldn't join", missing: "not on the receiver"}[t] || t);
   return known + range + proven + test;
 }
+// The last Use now, Test or move, and how it ended, as the receiver tells it.
+function wifiLast(h) {
+  const l = h && h.wifi && h.wifi.last;
+  if (!l) return "";
+  const n = `<b>${esc(l.ssid)}</b>`, o = l.other ? esc(l.other) : "", back = o ? `, back on ${o}` : "";
+  const said = {
+    use: {joined: `joined; waiting for it to reach the hub (if it doesn't within 2 minutes it goes back)`, hub: "joined and reached the hub",
+          back: `joined but didn't reach the hub, so it went back to ${o}`, password: `its password was refused${back}`,
+          nojoin: `it couldn't join${back}`, missing: "the receiver doesn't have it yet"},
+    test: {running: "running now: the picture drops until it's back", hub: `joined and reached the hub${back}`,
+           nohub: `joined, but didn't reach the hub${back}`, password: `its password was refused${back}`,
+           nojoin: `it couldn't join${back}`, missing: "the receiver doesn't have it yet"},
+    moved: {nohub: `no hub on ${o || "the last network"} for 3 minutes, so it moved to ${n}`}}[l.what] || {};
+  const what = {use: `Use now ${n}`, test: `Test of ${n}`, moved: "Moved by itself"}[l.what] || esc(l.what);
+  return `Last: ${what}, ${fmtAge(l.ago)} ago: ${said[l.result] || esc(l.result)}`;
+}
 function fmtDur(s) { return s >= 86400 ? `${Math.floor(s / 86400)} d` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} m` : `${Math.floor(s / 60)} min`; }
 // Justin's rule: a network can only go if what's left includes one that has
 // reached the hub for an hour without a break. The receiver checks it too.
@@ -930,6 +973,10 @@ function drawWifiStates() {
   cfg.hub.receivers.forEach((r, i) => {
     const o = document.getElementById(`wifiother-${i}`), h = wifiOther(r, i);
     if (o && o.dataset.h !== h) { o.innerHTML = h; o.dataset.h = h; }
+    const sw = document.getElementById(`rxsw-${i}`), swh = rxSoftware(r.name, rxLive[r.name]);
+    if (sw && sw.dataset.h !== swh) { sw.innerHTML = swh; sw.dataset.h = swh; }
+    const wl = document.getElementById(`wifilast-${i}`), wlh = wifiLast(rxLive[r.name]);
+    if (wl && wl.dataset.h !== wlh) { wl.innerHTML = wlh; wl.dataset.h = wlh; }
   });
   cfg.hub.receivers.forEach((r, i) => ((r.manage && r.manage.wifi) || []).forEach((w, j) => {
     const el = document.getElementById(`wifist-${i}-${j}`);
@@ -941,12 +988,13 @@ function wifiRows(r, i) {
   return `<div class="wide"><label>Wi-Fi networks (tick the preferred one; Apply sends a new one at once, password encrypted)</label>
     ${ws.map((w, j) => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
       ${w._new ? `<span class="badge wbadge">New</span>` : `<span id="wifibadge-${i}-${j}">${wifiBadge(rxLive[r.name], w.ssid)}</span>`}
-      <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)">
-      <input data-w="${i}:${j}:psk" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
+      <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)" style="flex:1 1 180px;min-width:160px">
+      <input data-w="${i}:${j}:psk" style="flex:1 1 140px;min-width:120px" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
       ${w._new ? `<button class="b go" onclick="applyWifi(${i},${j})">Apply</button><button class="b" onclick="delWifi(${i},${j})">Cancel</button>`
-        : `<span class="hint" id="wifist-${i}-${j}" style="white-space:nowrap">${wifiState(r, w)}</span>${prefBox(i, w.ssid)}<button class="b" id="wifitest-${i}-${j}" onclick="testWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Test</button><button class="b" id="wifiuse-${i}-${j}" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" id="wifidel-${i}-${j}" onclick="delWifi(${i},${j},true)">Remove</button>`}</div>
+        : `<span class="hint" id="wifist-${i}-${j}" style="flex:1 1 220px;min-width:0">${wifiState(r, w)}</span>${prefBox(i, w.ssid)}<button class="b" id="wifitest-${i}-${j}" onclick="testWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Test</button><button class="b" id="wifiuse-${i}-${j}" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" id="wifidel-${i}-${j}" onclick="delWifi(${i},${j},true)">Remove</button>`}</div>
       <div class="hint" id="wifiwhy-${i}-${j}" style="margin:-2px 0 4px"></div>`).join("")}
     <div id="wifiother-${i}">${wifiOther(r, i)}</div>
+    <div class="hint" id="wifilast-${i}">${wifiLast(rxLive[r.name])}</div>
     <button class="b" onclick="addWifi(${i})">+ Wi-Fi network</button>
     <div class="hint">The receiver keeps the network it was set up on as well, and joins whichever known one is in range. If the network it's on loses the internet for 3 minutes, it tries the next one in range, the last that worked first, so a wrong entry can't strand it; a hub that's only restarting doesn't move it. A network can only be removed while another has reached the hub for an hour without a break. Needs Raspberry Pi OS Bookworm or later.</div></div>`;
 }
