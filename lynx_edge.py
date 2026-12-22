@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.29.1"
+VERSION = "0.30.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -125,6 +125,18 @@ def check_join_code(old: dict, new: dict) -> None:
     jc = str(new.get("join_code", "") or "").strip()
     if jc and jc != str(old.get("join_code", "") or "").strip() and not read_join_code(jc):
         raise ValueError("Enigma code: press New code to make one (it carries this hub's address)")
+    had = {norm_join_code(e.get("code")) for e in old.get("member_codes") or []}
+    seen = set()
+    for e in new.get("member_codes") or []:
+        call, code = str(e.get("call", "") or "").strip().upper(), norm_join_code(e.get("code"))
+        if not CALL_RE.match(call):
+            raise ValueError(f"Enigma codes: '{call}' isn't a callsign")
+        if code not in had and not read_join_code(code):
+            raise ValueError(f"Enigma code for {call}: press Issue code to make one")
+        if code in seen:
+            raise ValueError(f"Enigma codes: {call}'s code is listed twice")
+        seen.add(code)
+        e["call"] = call
 
 
 def keep_owners(old: dict, new: dict) -> None:
@@ -1771,7 +1783,8 @@ def handle_join(m: dict) -> None:
     if not j:
         if len(_joins) >= JOIN_MAX:
             return
-        if not join_admitted(jid, rx_pub, body, str(m.get("ip", ""))):
+        member = join_admitted(jid, rx_pub, body, str(m.get("ip", "")))
+        if member is None:
             # Nothing kept, nothing shown. The answer only says "not with that
             # code", so a member's receiver can ask its owner for the right one;
             # each packet is checked afresh, so the same request then gets in.
@@ -1790,7 +1803,8 @@ def handle_join(m: dict) -> None:
             "code": join_code(rx_pub, pub), "first": now, "state": "waiting",
             "host": _plain(body.get("host")), "name": _plain(body.get("name")),
             "locator": _plain(body.get("locator"), 10), "had": _plain(body.get("had")),
-            "freq_khz": num("freq_khz"), "sr": num("sr"), "srt_latency": num("srt_latency")}
+            "freq_khz": num("freq_khz"), "sr": num("sr"), "srt_latency": num("srt_latency"),
+            "owner": member}
         hub.add_log(f"a receiver at {m.get('ip')} ({j['host'] or '?'}) asks to join: code {j['code']}")
         _join_identify(j)
     j["last"], j["ip"] = now, str(m.get("ip", ""))
@@ -1857,11 +1871,27 @@ def norm_join_code(c) -> str:
 _join_dropped = {"n": 0, "since": time.time()}   # requests ignored, for the page
 
 
-def join_admitted(jid: str, rx_pub: bytes, body: dict, ip: str) -> bool:
-    """Only BATC members' receivers may ask (Justin, 22 Dec 2026: "I don't
+def member_codes(h: dict) -> list:
+    """The Enigma codes in use: one per member, each tied to that member's
+    callsign on this page (Justin, 22 Dec 2026: "the hub could identify the
+    user automatically"), plus the one shared code of v0.29.1 if still set
+    (no callsign). The callsign is never in the code itself: it is looked up
+    from which code the receiver proves it knows, so nobody can turn their
+    code into another member's."""
+    out = [(norm_join_code(e.get("code")), str(e.get("call", "") or "").upper())
+           for e in h.get("member_codes") or [] if e.get("code")]
+    if h.get("join_code"):
+        out.append((norm_join_code(h["join_code"]), ""))
+    return out
+
+
+def join_admitted(jid: str, rx_pub: bytes, body: dict, ip: str):
+    """None if not admitted, else the callsign of the member whose code it
+    proved ("" for a hub-key rejoin or the shared code).
+    Only BATC members' receivers may ask (Justin, 22 Dec 2026: "I don't
     want thousands of random receiver requests"). A receiver that already
     holds a hub key this page gave out may always ask (it is let back in by
-    itself); any other must prove it knows the members' joining code, and
+    itself); any other must prove it knows a member's Enigma code, and
     only while new receivers are allowed. The rest are ignored, unanswered."""
     h = cfg.get("hub") or {}
     auth = str(body.get("auth", ""))
@@ -1870,16 +1900,20 @@ def join_admitted(jid: str, rx_pub: bytes, body: dict, ip: str) -> bool:
         keys = [k for rx in h.get("receivers", []) for k in [rx.get("hub_key")] + list(rx.get("prev_hub_keys") or []) if k]
         keys += [e["key"] for e in h.get("retired_keys", [])]
         if any(hmac.compare_digest(hmac.new(k.encode(), msg, hashlib.sha256).hexdigest(), auth) for k in keys):
-            return True
-    code = norm_join_code(h.get("join_code", ""))
-    ok = (h.get("join_open", True) and code and sum(1 for j in _joins.values() if j.get("ip") == ip) < JOIN_PER_IP and
-          hmac.compare_digest(hmac.new(code.encode(), "\n".join(("lynx-join-member", jid, rx_pub.hex())).encode(),
-                                       hashlib.sha256).hexdigest(), str(body.get("member", ""))))
-    if not ok:
+            return ""
+    who = None
+    if h.get("join_open", True) and sum(1 for j in _joins.values() if j.get("ip") == ip) < JOIN_PER_IP:
+        msg = "\n".join(("lynx-join-member", jid, rx_pub.hex())).encode()
+        proof = str(body.get("member", ""))
+        for code, call in member_codes(h):
+            if hmac.compare_digest(hmac.new(code.encode(), msg, hashlib.sha256).hexdigest(), proof):
+                who = call
+                break
+    if who is None:
         if time.time() - _join_dropped["since"] > 3600:
             _join_dropped.update(n=0, since=time.time())
         _join_dropped["n"] += 1
-    return bool(ok)
+    return who
 
 
 def _join_identify(j: dict) -> None:
@@ -1915,7 +1949,7 @@ def joins_view() -> list:
         if j["state"] == "approved" and now - j["last"] > 60:
             continue                    # it has what it needs, and stopped asking
         out.append({**{k: j.get(k) for k in ("id", "code", "state", "host", "name", "locator", "had",
-                                             "freq_khz", "sr", "ip", "rx", "verified", "former")},
+                                             "freq_khz", "sr", "ip", "rx", "verified", "former", "owner")},
                     "waiting_s": int(now - j["first"]), "heard_s": int(now - j["last"])})
     return out
 
@@ -1944,9 +1978,11 @@ def approve_join(jid: str, a: dict) -> str:
     rx["label"] = str(a.get("label", rx.get("label", "")) or "")[:60]
     # Its owner's callsign: given once, here, and fixed from then on (later
     # it comes from the owner's BATC login).
-    owner = str(a.get("owner", "") or rx.get("owner", "") or "").strip().upper()
+    owner = str(j.get("owner") or a.get("owner", "") or rx.get("owner", "") or "").strip().upper()
     if not CALL_RE.match(owner):
         raise ValueError("owner: the owner's callsign, such as G8YTZ")
+    if rx.get("owner") and rx["owner"] != owner:
+        raise ValueError(f"{name} belongs to {rx['owner']}: give this receiver a name of its own")
     rx["owner"] = rx.get("owner") or owner
     rx["passphrase"] = secrets.token_hex(12)
     rx["hub_key"] = secrets.token_hex(16)
