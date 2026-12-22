@@ -45,7 +45,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.34.0"
+VERSION = "0.35.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1129,13 +1129,158 @@ def update_targets() -> None:
 _hub_build = {"error": None, "tried": 0.0}
 
 
+# The SRT library the hub is built against. Distributions are slow with
+# SRT's security fixes: CVE-2026-55869 (a malformed key message crashes any
+# listener, no passphrase needed) and CVE-2026-55868 (a forged one can turn a
+# passphrase-protected listener's encryption off) are fixed upstream in 1.5.6,
+# but Ubuntu 26.04's public archive still has 1.5.4-3 (the fix is in Ubuntu
+# Pro only). So on Linux the hub is built against its own copy of SRT, at a
+# pinned release whose download is checked against a known checksum.
+SRT_PIN = {"version": "1.5.7",
+           "url": "https://codeload.github.com/Haivision/srt/tar.gz/refs/tags/v1.5.7",
+           "sha256": "017cd1e437ef2073a4dd10ddf7b55e86bc3d6ebac0393d13bd22f6a57055d32b"}
+SRT_FIXED = (1, 5, 6)
+SRT_DIR = HUB_DIR / "srt"                   # its own SRT: lib/libsrt.a, include/, VERSION
+HUB_SRT_STAMP = HUB_DIR / "lynx-srt-hub.srt"   # what the hub binary was built against
+_srt_build = {"error": None, "tried": 0.0, "busy": False}
+
+
+def _vt(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3])
+
+
+def srt_own_ready() -> bool:
+    try:
+        return (SRT_DIR / "VERSION").read_text().strip() == SRT_PIN["version"] and \
+            (SRT_DIR / "lib" / "pkgconfig" / "srt.pc").exists()
+    except OSError:
+        return False
+
+
+def _build_srt() -> None:
+    """Download the pinned SRT release, check it, build it (static, OpenSSL)
+    into hub/srt. Takes a minute or two; runs in the background."""
+    work = HUB_DIR / "srt-build"
+    try:
+        for tool in ("cmake", "c++"):
+            if not shutil.which(tool):
+                raise RuntimeError(f"building SRT {SRT_PIN['version']} needs {tool}: "
+                                   "sudo apt install cmake g++ libssl-dev (or run install.sh again)")
+        with urllib.request.urlopen(SRT_PIN["url"], timeout=60) as r:
+            data = r.read()
+        if hashlib.sha256(data).hexdigest() != SRT_PIN["sha256"]:
+            raise RuntimeError(f"the SRT {SRT_PIN['version']} download didn't match its checksum: not used")
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(parents=True)
+        import tarfile
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as t:
+            try:
+                t.extractall(work, filter="data")
+            except TypeError:          # Python without extraction filters
+                t.extractall(work)
+        src = next(work.iterdir())
+        tmp_prefix = HUB_DIR / "srt.new"
+        shutil.rmtree(tmp_prefix, ignore_errors=True)
+        b = src / "build"
+        b.mkdir()
+        for cmd in (["cmake", "..", "-DENABLE_APPS=OFF", "-DENABLE_SHARED=OFF", "-DENABLE_STATIC=ON",
+                     "-DUSE_ENCLIB=openssl", "-DCMAKE_BUILD_TYPE=Release", f"-DCMAKE_INSTALL_PREFIX={tmp_prefix}"],
+                    ["cmake", "--build", ".", "-j", str(max(1, min(4, os.cpu_count() or 1)))],
+                    ["cmake", "--install", "."]):
+            r = subprocess.run(cmd, cwd=b, capture_output=True, text=True, timeout=1800)
+            if r.returncode:
+                last = (r.stderr.strip() or r.stdout.strip()).splitlines() or ["?"]
+                raise RuntimeError(f"building SRT {SRT_PIN['version']} failed ({cmd[1]}): {last[-1][:200]}"
+                                   + (" (is libssl-dev installed?)" if "OpenSSL" in "".join(last) else ""))
+        (tmp_prefix / "VERSION").write_text(SRT_PIN["version"] + "\n")
+        shutil.rmtree(SRT_DIR, ignore_errors=True)
+        os.replace(tmp_prefix, SRT_DIR)
+        _srt_build["error"] = None
+        hub.add_log(f"SRT {SRT_PIN['version']} built: restarting public viewing to use it")
+        if hub.want:
+            hub.restart()      # receivers and viewers reconnect within seconds
+    except Exception as e:
+        _srt_build["error"] = str(e)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        _srt_build["busy"] = False
+
+
+def srt_ensure() -> None:
+    """Start building the pinned SRT if it isn't there (once an hour at most
+    after a failure)."""
+    if os.name == "nt" or srt_own_ready() or _srt_build["busy"] or time.time() - _srt_build["tried"] < 3600:
+        return
+    _srt_build.update(busy=True, tried=time.time())
+    threading.Thread(target=_build_srt, daemon=True).start()
+
+
+_sys_srt = {"at": 0.0, "v": None}
+
+
+def _system_srt() -> dict:
+    """The distribution's SRT package, if the hub would use that: version,
+    and whether it is known to carry the fix. Looked up every 10 minutes."""
+    if _sys_srt["v"] is not None and time.time() - _sys_srt["at"] < 600:
+        return _sys_srt["v"]
+    _sys_srt.update(at=time.time(), v=_system_srt_now())
+    return _sys_srt["v"]
+
+
+def _system_srt_now() -> dict:
+    ver = ""
+    for pkg in ("libsrt1.5-openssl", "libsrt1.5-gnutls"):
+        try:
+            r = subprocess.run(["dpkg-query", "-W", "-f=${Version}", pkg], capture_output=True, text=True, timeout=10)
+            if r.returncode == 0 and r.stdout.strip():
+                ver = r.stdout.strip()
+                break
+        except (OSError, subprocess.SubprocessError):
+            break
+    if not ver:
+        try:
+            ver = subprocess.run(["pkg-config", "--modversion", "srt"], capture_output=True, text=True,
+                                 timeout=10).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            ver = ""
+    # Packages known to carry the fix without 1.5.6: Debian 13's security
+    # update, and Ubuntu Pro's (esm).
+    fixed = bool(ver) and (_vt(ver) >= SRT_FIXED or "+deb13u" in ver or "esm" in ver)
+    return {"version": ver, "fixed": fixed}
+
+
+def srt_status() -> dict:
+    """What the hub's SRT is, for the page."""
+    try:
+        built = HUB_SRT_STAMP.read_text().strip()
+    except OSError:
+        # Built before this version: against the system library.
+        built = f"system {_system_srt()['version'] or '?'}" if HUB_BIN.exists() else ""
+    own = built.startswith("own ")
+    ver = built.split(" ", 1)[1] if built else ""
+    fixed = (own and _vt(ver) >= SRT_FIXED) or (built.startswith("system ") and _system_srt()["fixed"])
+    return {"in_use": ("SRT " + ver + (" (its own build)" if own else " (system package)")) if built else "",
+            "fixed": bool(fixed) if built else None,
+            "ready": srt_own_ready(), "pinned": SRT_PIN["version"],
+            "restart_to_use": srt_own_ready() and not own and bool(built),
+            "building": _srt_build["busy"], "error": _srt_build["error"]}
+
+
 def hub_bin():
-    """The hub, built from its source when that is newer (after an update).
+    """The hub, built from its source when that is newer (after an update),
+    or when a better SRT is ready than the one it was built against.
     None where it can't run (Windows) or can't be built; _hub_build says why."""
     if os.name == "nt":
         _hub_build["error"] = "public viewing runs on Linux only for now"
         return None
-    fresh = HUB_BIN.exists() and (not HUB_SRC.exists() or HUB_BIN.stat().st_mtime >= HUB_SRC.stat().st_mtime)
+    srt_ensure()
+    try:
+        built = HUB_SRT_STAMP.read_text().strip()
+    except OSError:
+        built = ""
+    want_own = srt_own_ready()
+    fresh = HUB_BIN.exists() and (not HUB_SRC.exists() or HUB_BIN.stat().st_mtime >= HUB_SRC.stat().st_mtime) \
+        and (not want_own or built == f"own {SRT_PIN['version']}")
     if fresh:
         return str(HUB_BIN)
     if not HUB_SRC.exists():
@@ -1153,8 +1298,18 @@ def hub_bin():
         return str(HUB_BIN) if HUB_BIN.exists() else None
     _hub_build["tried"] = time.time()
     try:
-        flags = subprocess.run(["pkg-config", "--cflags", "--libs", "srt"], capture_output=True,
-                               text=True, timeout=20)
+        env = dict(os.environ)
+        args = ["pkg-config", "--cflags", "--libs", "srt"]
+        if want_own:
+            env["PKG_CONFIG_PATH"] = str(SRT_DIR / "lib" / "pkgconfig")
+            env["PKG_CONFIG_LIBDIR"] = str(SRT_DIR / "lib" / "pkgconfig")
+            args.insert(1, "--static")
+        flags = subprocess.run(args, capture_output=True, text=True, timeout=20, env=env)
+        if flags.returncode and want_own:
+            # Its own SRT's pkg-config file names a package (openssl) not
+            # described here: link it by hand.
+            flags = subprocess.CompletedProcess(args, 0, f"-I{SRT_DIR / 'include'} {SRT_DIR / 'lib' / 'libsrt.a'} "
+                                                         "-lssl -lcrypto -lstdc++ -lm", "")
         if flags.returncode:
             raise RuntimeError("the SRT library isn't installed: sudo apt install libsrt-openssl-dev "
                                "pkg-config gcc, or run install.sh again")
@@ -1164,6 +1319,8 @@ def hub_bin():
         if r.returncode:
             raise RuntimeError("building the hub failed: " + (r.stderr.strip().splitlines() or ["?"])[-1])
         os.replace(tmp, HUB_BIN)
+        HUB_SRT_STAMP.write_text(f"own {SRT_PIN['version']}\n" if want_own else
+                                 f"system {_system_srt()['version'] or '?'}\n")
         _hub_build["error"] = None
         return str(HUB_BIN)
     except FileNotFoundError:
@@ -3008,6 +3165,7 @@ def api_status():
                 "uplink_mbps": float(cfg.get("uplink_mbps", 0) or 0)}
     return {"version": VERSION, "input": inp, "outputs": outs, "data": data,
             "edge_label": cfg.get("edge_label", "Lynx-Edge"),
+            "srt": srt_status() if (cfg.get("hub") or {}).get("enabled") else None,
             # Open to other machines with no password while it holds receivers' keys.
             "page_open": not cfg.get("http_password") and str(cfg.get("http_host", "0.0.0.0")) not in ("127.0.0.1", "::1")
             and any(r.get("hub_key") or r.get("passphrase") for r in (cfg.get("hub") or {}).get("receivers", [])),
@@ -3078,8 +3236,10 @@ def api_rx_update(name: str, ref: str = "remote-rx-hub"):
     rx = next((r for r in (cfg.get("hub") or {}).get("receivers", []) if r.get("name") == name), None)
     if not rx or not rx.get("hub_key"):
         raise HTTPException(404, "no such receiver managed here")
-    if not re.match(r"^[A-Za-z0-9._/-]{1,100}$", ref):
-        raise HTTPException(400, "a branch name, such as remote-rx-hub")
+    if ref not in ("remote-rx-hub", "main"):
+        # Receivers accept only these two (a pull request's ref or a commit
+        # id would let anyone's code onto them).
+        raise HTTPException(400, "remote-rx-hub or main")
     p = next((x for x in hub.snapshot.get("paths", []) if x["name"] == name), {})
     _rx_update[name] = {"v": int(time.time()), "ref": ref, "until": time.time() + 300,
                         "from_ver": (p.get("rx_ver") or p.get("rx_stray_ver") or "")[4:], "result": None, "sent": 0}

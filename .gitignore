@@ -12,3 +12,7 @@ __pycache__/
 hub/lynx-srt-hub
 hub/lynx-srt-hub.new
 hub/hub.conf
+hub/srt/
+hub/srt.new/
+hub/srt-build/
+hub/lynx-srt-hub.srt
