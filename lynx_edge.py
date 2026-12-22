@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.28.1"
+VERSION = "0.28.2"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1281,7 +1281,8 @@ def _wifi_last(field: str, un):
     if field == "-" or len(t) < 4 or not t[3].isdigit():
         return None
     return {"what": un(t[0])[:10], "ssid": un(t[1])[:32], "result": un(t[2])[:12],
-            "ago": max(0, int(time.time()) - int(t[3])), "other": un(t[4])[:80] if len(t) > 4 else ""}
+            "ago": max(0, int(time.time()) - int(t[3])), "other": un(t[4])[:80] if len(t) > 4 else "",
+            "why": un(t[5])[:12] if len(t) > 5 else "", "detail": un(t[6])[:80] if len(t) > 6 else ""}
 
 
 def rx_upd_view(line: str):

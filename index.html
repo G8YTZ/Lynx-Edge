@@ -38,6 +38,10 @@
   .badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 10px; text-transform: uppercase; background: var(--off); color: #fff; }
   .badge.live { background: var(--live); color: #04210f; } .badge.waiting { background: var(--wait); color: #2a1900; }
   .badge.retrying { background: var(--bad); }
+  .wrow { display: grid; grid-template-columns: 128px minmax(150px, 1fr) minmax(150px, 1fr) auto; gap: 6px; align-items: center; margin: 6px 0 0; }
+  .wrow .wact { display: flex; gap: 6px; align-items: center; justify-content: flex-end; }
+  .hint.wnote { margin: 2px 0 4px 134px; }
+  @media (max-width: 760px) { .wrow { grid-template-columns: 1fr 1fr; } .hint.wnote { margin-left: 0; } }
   .badge.wbadge { display: inline-block; width: 128px; box-sizing: border-box; text-align: center; white-space: nowrap; flex: none; }
   .meta { color: var(--muted); font-size: 13px; margin: 4px 0 10px; word-break: break-all; }
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
@@ -868,7 +872,22 @@ function wifiState(r, w) {
 }
 // Green In use, amber Available, red Unavailable (Justin, 22 Dec 2026),
 // word and colour both; Unknown when the receiver isn't reporting scans.
-function wifiBadge(h, ssid) {
+// What this page last asked of the receiver's Wi-Fi, while it's still under
+// way: the receiver can't be heard mid-move, so the badge says what was asked.
+function wifiBusy(r, h) {
+  const m = (r && r.manage) || {}, now = Date.now() / 1000;
+  const asks = [["use", m.wifi_use], ["test", m.wifi_test]].filter(([, a]) => a && a.at && now - a.at < 300)
+    .sort((x, y) => y[1].at - x[1].at);
+  if (!asks.length) return null;
+  const [kind, a] = asks[0], l = h && h.wifi && h.wifi.last;
+  const doneAt = l ? now - l.ago : 0;
+  if (l && doneAt >= a.at - 5 && l.ssid === a.ssid && !["joined", "running"].includes(l.result)) return null;   // finished
+  const word = kind === "test" ? "Testing…" : l && l.ssid === a.ssid && l.result === "joined" && doneAt >= a.at - 5 ? "Checking hub…" : "Switching…";
+  return {ssid: a.ssid, word};
+}
+function wifiBadge(h, ssid, r) {
+  const busy = wifiBusy(r, h);
+  if (busy && busy.ssid === ssid) return `<span class="badge waiting wbadge">${busy.word}</span>`;
   const wf = h && h.wifi;
   // Available means in range AND joined with the saved password (Justin):
   // in range but never joined is Not tested; refused for its password is
@@ -908,7 +927,14 @@ function wifiLast(h) {
            nojoin: `it couldn't join${back}`, missing: "the receiver doesn't have it yet"},
     moved: {nohub: `no hub on ${o || "the last network"} for 3 minutes, so it moved to ${n}`}}[l.what] || {};
   const what = {use: `Use now ${n}`, test: `Test of ${n}`, moved: "Moved by itself"}[l.what] || esc(l.what);
-  return `Last: ${what}, ${fmtAge(l.ago)} ago: ${said[l.result] || esc(l.result)}`;
+  // Where it stopped on that network, as the receiver found while still on it.
+  const why = {lost: "it reached the hub, then lost it", refused: "the hub turned it away",
+    noaddress: "that network gave it no address", noroute: "that network gave it no route out",
+    nodns: "it couldn't look up the hub's name there", nointernet: "that network had no internet",
+    nohubudp: "it had internet, but the hub didn't answer from there (UDP blocked?)",
+    nohub: "the hub answered, but its picture (SRT) never connected"}[l.why] || (l.why ? esc(l.why) : "");
+  return `Last: ${what}, ${fmtAge(l.ago)} ago: ${said[l.result] || esc(l.result)}` +
+    (why ? `. Why: ${why}` : "") + (l.detail ? ` <span class="hint">(${esc(l.detail)})</span>` : "");
 }
 function fmtDur(s) { return s >= 86400 ? `${Math.floor(s / 86400)} d` : s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor(s % 3600 / 60)} m` : `${Math.floor(s / 60)} min`; }
 // Justin's rule: a network can only go if what's left includes one that has
@@ -940,14 +966,15 @@ function prefWifi(i, ssid) {
 function wifiOther(r, i) {
   const h = rxLive[r.name], mine = ((r.manage && r.manage.wifi) || []).map(w => w.ssid);
   if (!h || !h.wifi) return "";
-  return h.wifi.have.filter(n => !mine.includes(n)).map(n => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
-    ${wifiBadge(h, n)}
-    <input readonly value="${esc(n)}" style="flex:1"><span class="hint" style="white-space:nowrap">${wifiWords(h.wifi, n, "on the receiver")} · set up on the receiver itself</span>${prefBox(i, n)}
+  return h.wifi.have.filter(n => !mine.includes(n)).map(n => `<div class="wrow">
+    ${wifiBadge(h, n, r)}
+    <input readonly value="${esc(n)}"><input readonly value="" placeholder="kept on the receiver">
+    <span class="wact">${prefBox(i, n)}
     ${h.wifi.now === n ? "" : `<button class="b" ${canDo(h, "test") ? "disabled" : ""} title="${esc(canDo(h, "test"))}" onclick="testWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Test</button><button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Use now</button>`}
     ${(r.manage.wifi_remove || []).includes(n)
       ? `<span class="hint">${h.wifi.kept.includes(n) ? "the receiver kept it: none other proven for an hour" : "being removed…"}</span>`
-      : `<button class="b" ${removeBlock(r, n) ? "disabled" : ""} title="${esc(removeBlock(r, n))}" onclick="delOther(${i},'${esc(n).replace(/'/g, "\\'")}')">Remove</button>`}</div>
-    ${removeBlock(r, n) ? `<div class="hint" style="margin:-2px 0 4px">Remove ${esc(n)}: ${esc(removeBlock(r, n))}</div>` : ""}`).join("");
+      : `<button class="b" ${removeBlock(r, n) ? "disabled" : ""} title="${esc(removeBlock(r, n))}" onclick="delOther(${i},'${esc(n).replace(/'/g, "\\'")}')">Remove</button>`}</span></div>
+    <div class="hint wnote">${wifiWords(h.wifi, n, "on the receiver")} · set up on the receiver itself${removeBlock(r, n) ? `<br>Remove ${esc(n)}: ${esc(removeBlock(r, n))}` : ""}</div>`).join("");
 }
 function delOther(i, ssid) {
   const r = cfg.hub.receivers[i];
@@ -960,7 +987,7 @@ function drawWifiStates() {
   if (!cfg || !cfg.hub) return;
   cfg.hub.receivers.forEach((r, i) => ((r.manage && r.manage.wifi) || []).forEach((w, j) => {
     const b = document.getElementById(`wifidel-${i}-${j}`), why = document.getElementById(`wifiwhy-${i}-${j}`);
-    const blk = removeBlock(r, w.ssid), bd = document.getElementById(`wifibadge-${i}-${j}`), bh = wifiBadge(rxLive[r.name], w.ssid);
+    const blk = removeBlock(r, w.ssid), bd = document.getElementById(`wifibadge-${i}-${j}`), bh = wifiBadge(rxLive[r.name], w.ssid, r);
     if (bd && bd.innerHTML !== bh) bd.innerHTML = bh;
     if (b) { b.disabled = !!blk; b.title = blk; }
     const h = rxLive[r.name], inUse = !!(h && h.wifi && h.wifi.now === w.ssid);
@@ -986,13 +1013,13 @@ function drawWifiStates() {
 function wifiRows(r, i) {
   const ws = (r.manage && r.manage.wifi) || [];
   return `<div class="wide"><label>Wi-Fi networks (tick the preferred one; Apply sends a new one at once, password encrypted)</label>
-    ${ws.map((w, j) => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
-      ${w._new ? `<span class="badge wbadge">New</span>` : `<span id="wifibadge-${i}-${j}">${wifiBadge(rxLive[r.name], w.ssid)}</span>`}
-      <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)" style="flex:1 1 180px;min-width:160px">
-      <input data-w="${i}:${j}:psk" style="flex:1 1 140px;min-width:120px" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
-      ${w._new ? `<button class="b go" onclick="applyWifi(${i},${j})">Apply</button><button class="b" onclick="delWifi(${i},${j})">Cancel</button>`
-        : `<span class="hint" id="wifist-${i}-${j}" style="flex:1 1 220px;min-width:0">${wifiState(r, w)}</span>${prefBox(i, w.ssid)}<button class="b" id="wifitest-${i}-${j}" onclick="testWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Test</button><button class="b" id="wifiuse-${i}-${j}" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" id="wifidel-${i}-${j}" onclick="delWifi(${i},${j},true)">Remove</button>`}</div>
-      <div class="hint" id="wifiwhy-${i}-${j}" style="margin:-2px 0 4px"></div>`).join("")}
+    ${ws.map((w, j) => `<div class="wrow">
+      ${w._new ? `<span class="badge wbadge">New</span>` : `<span id="wifibadge-${i}-${j}">${wifiBadge(rxLive[r.name], w.ssid, r)}</span>`}
+      <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)">
+      <input data-w="${i}:${j}:psk" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
+      <span class="wact">${w._new ? `<button class="b go" onclick="applyWifi(${i},${j})">Apply</button><button class="b" onclick="delWifi(${i},${j})">Cancel</button>`
+        : `${prefBox(i, w.ssid)}<button class="b" id="wifitest-${i}-${j}" onclick="testWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Test</button><button class="b" id="wifiuse-${i}-${j}" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" id="wifidel-${i}-${j}" onclick="delWifi(${i},${j},true)">Remove</button>`}</span></div>
+      ${w._new ? "" : `<div class="hint wnote"><span id="wifist-${i}-${j}">${wifiState(r, w)}</span><br><span id="wifiwhy-${i}-${j}"></span></div>`}`).join("")}
     <div id="wifiother-${i}">${wifiOther(r, i)}</div>
     <div class="hint" id="wifilast-${i}">${wifiLast(rxLive[r.name])}</div>
     <button class="b" onclick="addWifi(${i})">+ Wi-Fi network</button>
