@@ -156,10 +156,11 @@
       <div id="rxCfgWrap">
         <div class="outhead" style="margin-top:16px"><h3>Remote receivers</h3>
           <button class="b" onclick="addRx()">+ Receiver</button></div>
-        <div class="grid" style="margin-bottom:10px"><div><label>Control port (UDP, 0 = off)<input data-k="hub.control_port" type="number" min="0" max="65535"></label></div>
-          <div class="wide hint" style="align-self:end">Heartbeat and settings for every receiver, so the Lynx that manages one can reach it through this box. Forward it too.</div></div>
+        <div class="grid" style="margin-bottom:10px"><div><label>Receivers' port (UDP)<input data-k="hub.rx_port" type="number" min="0" max="65535"></label></div>
+          <div><label>Control port (UDP, 0 = off)<input data-k="hub.control_port" type="number" min="0" max="65535"></label></div>
+          <div class="wide hint" style="align-self:end">Every receiver calls the receivers' port by its name, with its own passphrase. The control port carries their heartbeat and settings, so they can be managed from here or from a Lynx. Forward both.</div></div>
         <div id="rxCfg"></div>
-        <p class="hint">A remote receiver calls this box on a port of its own with its own passphrase, from anywhere: nothing needs opening where it lives. Viewers then watch it on the shared port as <code>read:NAME</code>, and nothing else can send to that stream. Forward each receiver's port (UDP) to this box as well.</p>
+        <p class="hint">A remote receiver calls this box from anywhere, by its name and with its own passphrase: nothing needs opening where it lives. Viewers then watch it on the viewing port as <code>read:NAME</code>, and nothing else can send to that stream. <b>Manage it from here</b> gives it a hub key: put the receiver's settings block in its conf once, and from then on its frequency, name and updates are set from this page.</p>
       </div>
       <p class="hint">Many viewers on one port, every packet untouched: both programmes, the programme guide and the time reach every viewer exactly as transmitted. Viewers open <code>srt://NAME:PORT?streamid=read:STREAM</code>; a player that can't send a stream ID (VLC) gets this box's stream. Another repeater sends its stream in as a caller with stream ID <code>publish:STREAM</code>, from the allowed networks only. Forward only the SRT port on the router. Linux only for now.</p>
     </div>
@@ -368,7 +369,16 @@ function drawHub(pv) {
       const r = s.rx, heard = r.heard_s >= 0 && r.heard_s <= 10;
       h += `<div class="meta">Remote receiver${r.label ? " " + esc(r.label) : ""}: calls port <b>${r.port}</b> with its passphrase${r.since != null ? ", connected " + fmtAge(r.since) : ""}</div>`;
       h += `<div class="meta">${heard ? `Heartbeat: <b>${esc(r.status.replace(/^RX1 /, ""))}</b>${r.site ? " · " + esc(r.site.replace(/^SITE /, "")) : ""}`
-        : r.heard_s < 0 ? "No heartbeat yet" : `No heartbeat for ${fmtAge(r.heard_s)}`} · managed from ${r.managers} Lynx${r.managers === 1 ? "" : "es"}</div>`;
+        : r.heard_s < 0 ? "No heartbeat yet" : `No heartbeat for ${fmtAge(r.heard_s)}`} · ${r.managers} Lynx${r.managers === 1 ? "" : "es"} subscribed</div>`;
+      if (heard && (r.version || r.tuner || r.quality))
+        h += `<div class="meta">${r.tuner ? esc(r.tuner) + " · " : ""}${r.version ? "version " + esc(r.version) : ""}${r.net ? " · network " + esc(r.net) : ""}${r.quality ? " · " + esc(r.quality) : ""}</div>`;
+      const m = r.manage || {};
+      if (m.state && m.state !== "off") {
+        const u = m.update;
+        h += `<div class="meta">Managed here: settings <b>${esc(m.state)}</b>${m.have != null ? ` (it has v${m.have}, this page v${m.want})` : ""}
+          ${u ? ` · update to ${esc(u.ref)}: ${esc(u.result || (u.busy ? "sending" : "sent"))}` : ""}
+          <button class="b" onclick="rxUpdate('${esc(s.name)}')">Update…</button></div>`;
+      }
     }
     else if (!s.local) h += `<div class="meta">Sent in from another repeater as a caller to port ${pv.port}, stream ID <b>${esc(s.publish_id)}</b></div>`;
     if (s.viewers.length) {
@@ -393,6 +403,10 @@ function copyUrl(btn) {
   const done = () => { btn.textContent = "Copied"; setTimeout(() => btn.textContent = "Copy", 1500); };
   if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(inp.value).then(done);
   else { document.execCommand("copy"); done(); }
+}
+function rxUpdate(name) {
+  const ref = prompt(`Update ${name} to which branch?`, "remote-rx-hub");
+  if (ref) act(`/api/hub/receiver/${encodeURIComponent(name)}/update?ref=${encodeURIComponent(ref)}`);
 }
 function hubAct(action, id, addr) {
   if (action === "block" && !confirm(`Disconnect ${addr} and refuse that address for an hour?`)) return;
@@ -517,7 +531,7 @@ async function loadCfg() {
   cfg = await api("/api/config");
   cfg.snmp = Object.assign({enabled: false, port: 161, community: "public"}, cfg.snmp || {});
   cfg.hub = Object.assign({enabled: false, port: 8890, latency_ms: 500, max_viewers: 20, public_host: "",
-    local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
+    local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, rx_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
   $("#hubStreams").value = cfg.hub.streams.map(x => x.max ? `${x.name}:${x.max}` : x.name).join(", ");
   $("#hubAllow").value = cfg.hub.publish_allow.join(", ");
   document.querySelectorAll("#config [data-k]").forEach(el => {
@@ -621,17 +635,46 @@ function drawRxCfg() {
   $("#rxCfg").innerHTML = rxs.length ? rxs.map((r, i) => `<div class="grid" style="margin-bottom:6px;${i ? "border-top:1px solid var(--line);padding-top:12px" : ""}">
       <div><label>Stream name<input data-rx="${i}" data-f="name" value="${esc(r.name)}" placeholder="e.g. rx-g4xyz"></label></div>
       <div><label>Owner or place<input data-rx="${i}" data-f="label" value="${esc(r.label || "")}" placeholder="e.g. G4XYZ Crowborough"></label></div>
-      <div><label>Its port (UDP)<input data-rx="${i}" data-f="port" type="number" min="1" max="65535" value="${r.port}"></label></div>
+      ${r.port && r.port !== cfg.hub.rx_port ? `<div><label>Its own port (UDP, 0 = the receivers' port)<input data-rx="${i}" data-f="port" type="number" min="0" max="65535" value="${r.port}"></label></div>` : ""}
       <div><label>Passphrase<input data-rx="${i}" data-f="passphrase" value="${esc(r.passphrase)}"></label></div>
       <div><label>Viewer limit (0 = none)<input data-rx="${i}" data-f="max" type="number" min="0" value="${r.max || 0}"></label></div>
       <div style="align-self:end"><button class="b" onclick="newRxPass(${i})">New passphrase</button>
         <button class="b" onclick="delRx(${i})">Delete</button></div>
       <div class="wide hint" id="rxhint-${i}">${rxHint(r)}</div>
+      <div class="wide"><label style="display:flex;align-items:center;gap:6px;text-transform:none;font-size:14px;color:var(--text)">
+        <input type="checkbox" ${r.hub_key ? "checked" : ""} onchange="rxManage(${i}, this.checked)" style="width:auto;margin:0"> Manage it from here (tuning, name, Update)</label></div>
+      ${r.hub_key ? `
+      <div><label>Frequency kHz<input data-rx="${i}" data-m="freq_khz" type="number" min="0" value="${r.manage?.freq_khz || ""}" placeholder="e.g. 436000"></label></div>
+      <div><label>Symbol rate kS/s (Knucker: bandwidth kHz)<input data-rx="${i}" data-m="sr" type="number" min="0" value="${r.manage?.sr || ""}" placeholder="e.g. 1000"></label></div>
+      <div><label>Name on panels<input data-rx="${i}" data-m="name" value="${esc(r.manage?.name || "")}" placeholder="e.g. Crystal Palace"></label></div>
+      <div><label>Locator<input data-rx="${i}" data-m="locator" value="${esc(r.manage?.locator || "")}" placeholder="e.g. IO91XK"></label></div>
+      <div><label>SRT latency ms (blank = its own)<input data-rx="${i}" data-m="srt_latency" type="number" min="20" max="8000" value="${r.manage?.srt_latency ?? ""}"></label></div>
+      <div style="align-self:end"><button class="b" onclick="newRxKey(${i})">New hub key</button></div>
+      <details class="wide"><summary class="hint" style="cursor:pointer">Settings for the receiver (its /etc/lynx-slave.conf)</summary>
+        <pre class="log" style="display:block">${esc(rxConf(r))}</pre></details>` : ""}
     </div>`).join("") : `<div class="none">No remote receivers.</div>`;
+}
+function rxPortOf(r) { return r.port && r.port !== cfg.hub.rx_port ? r.port : cfg.hub.rx_port; }
+function rxConf(r) {
+  return `LYNX_HOST="${cfg.hub.public_host || "THIS-ADDRESS"}"\nTRANSPORT="srt"\nSRT_PORT="${rxPortOf(r)}"\n` +
+    `HUB_NAME="${r.name}"\nSRT_PASSPHRASE="${r.passphrase}"\nHUB_CONTROL_PORT="${cfg.hub.control_port}"\n` +
+    (r.hub_key ? `HUB_KEY="${r.hub_key}"\n` : "");
+}
+function rxManage(i, on) {
+  collect();
+  const r = cfg.hub.receivers[i];
+  if (on) { r.hub_key = r.hub_key || newPassphrase() + newPassphrase(); r.manage = r.manage || {name: r.label || ""}; }
+  else r.hub_key = "";
+  drawRxCfg();
+}
+function newRxKey(i) {
+  if (!confirm("A new hub key: the receiver needs it in its conf before this page can manage it again. Carry on?")) return;
+  collect(); cfg.hub.receivers[i].hub_key = newPassphrase() + newPassphrase(); drawRxCfg();
 }
 function rxHint(r) {
   const host = esc(cfg.hub.public_host || "THIS-ADDRESS");
-  return `The receiver calls <code>srt://${host}:${esc(String(r.port))}?passphrase=${esc(r.passphrase)}</code>` +
+  const own = r.port && r.port !== cfg.hub.rx_port;
+  return `The receiver calls <code>srt://${host}:${esc(String(rxPortOf(r)))}?${own ? "" : "streamid=publish:" + esc(r.name) + "&"}passphrase=${esc(r.passphrase)}</code>` +
     ` · viewers open <code>srt://${host}:${esc(String(cfg.hub.port))}?streamid=read:${esc(r.name)}</code>` +
     (cfg.hub.enabled ? "" : ` · <b style="color:var(--wait)">Public viewing is Off: nothing is listening for it yet</b>`);
 }
@@ -648,17 +691,22 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => { if (e.target.dataset && e.target.dataset.k === "hub.enabled") e.target.dispatchEvent(new Event("input", {bubbles: true})); });
 function collectRx() {
-  document.querySelectorAll("#rxCfg [data-rx]").forEach(el => {
+  document.querySelectorAll("#rxCfg [data-m]").forEach(el => {
+    const r = cfg.hub.receivers[+el.dataset.rx];
+    r.manage = r.manage || {};
+    const v = el.value.trim();
+    r.manage[el.dataset.m] = el.type === "number" ? (v === "" ? (el.dataset.m === "srt_latency" ? null : 0) : Number(v)) : v;
+  });
+  document.querySelectorAll("#rxCfg [data-rx][data-f]").forEach(el => {
     const r = cfg.hub.receivers[+el.dataset.rx];
     r[el.dataset.f] = el.type === "number" ? Number(el.value) : el.dataset.f === "name" ? el.value.trim().toLowerCase() : el.value.trim();
   });
 }
 function addRx() {
   collect();
-  const used = new Set([cfg.hub.port, cfg.hub.control_port, ...cfg.hub.receivers.map(r => r.port)]);
-  let port = cfg.hub.port + 1;
-  while (used.has(port)) port++;
-  cfg.hub.receivers.push({name: "rx-" + (cfg.hub.receivers.length + 1), label: "", port, passphrase: newPassphrase(), max: 0});
+  if (!cfg.hub.rx_port) cfg.hub.rx_port = cfg.hub.port + 1;
+  if (!cfg.hub.control_port) cfg.hub.control_port = cfg.hub.port + 30;
+  cfg.hub.receivers.push({name: "rx-" + (cfg.hub.receivers.length + 1), label: "", passphrase: newPassphrase(), max: 0});
   drawRxCfg();
 }
 function delRx(i) { collect(); cfg.hub.receivers.splice(i, 1); drawRxCfg(); }

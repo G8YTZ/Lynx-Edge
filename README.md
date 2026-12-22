@@ -144,16 +144,20 @@ It runs on Linux. Lynx-Edge builds the hub (`hub/lynx_srt_hub.c`, using the SRT 
 
 ### Remote receivers
 
-A remote receiver (a Lynx Remote Rx up a mast, or anything that can send SRT) can feed Public viewing from anywhere. It calls the hub on a **port of its own with a passphrase of its own**, so nothing needs opening where it lives, and viewers watch it on the shared port like any other stream:
+A remote receiver (a Lynx Remote Rx up a mast, or anything that can send SRT) can feed Public viewing from anywhere. Every receiver calls the **receivers' port** by its name, with a **passphrase of its own**, so nothing needs opening where it lives and no port has to be handed out per receiver. Viewers watch it on the viewing port like any other stream:
 
 ```
-receiver calls:  srt://watch.example.org:9901?passphrase=ITS-PASSPHRASE
-viewers open:    srt://watch.example.org:9900?streamid=read:rx-g4xyz
+receiver calls:  srt://batc.org.uk:9901?streamid=publish:rx-g4xyz&passphrase=ITS-PASSPHRASE
+viewers open:    srt://batc.org.uk:9900?streamid=read:rx-g4xyz
 ```
 
-In Config, under **Public viewing**, **+ Receiver** adds one with the next free port and a new passphrase; give it a stream name (`rx-g4xyz`), its owner or place, and a viewer limit if wanted. Forward each receiver's port (UDP) to the box as well as the viewing port. A caller without the passphrase is refused by SRT itself, a second caller is refused while the receiver is connected, and nothing can send to a receiver's stream on the shared port. Adding, removing or changing a receiver keeps everyone else connected; changing its port or passphrase drops that receiver until it calls again with the new one.
+In Config, under **Public viewing**, **+ Receiver** adds one with a new passphrase; give it a stream name, its owner or place, and a viewer limit if wanted. Forward the receivers' port and the control port (UDP) to the box as well as the viewing port. SRT itself refuses a caller without the right passphrase, a second caller is refused while the receiver is connected, and nothing can send to a receiver's stream on the viewing port. (A receiver can still be given a port of its own, as before.)
 
-**Managing a receiver through the hub.** A Lynx Remote Rx is managed from a Lynx receiver (its panel, retuning, updates), and through a hub neither end can be called. So both call the hub's **control port** (UDP, set under Remote receivers; forward it too): the Remote Rx sends its heartbeat there, which the hub takes only from the address its SRT (with the passphrase) comes from, and the managing Lynx subscribes to it by name and sends its settings back the same way. The settings stay signed with the key the Remote Rx and its Lynx share: the hub passes them on but never holds that key. The dashboard shows each receiver's last heartbeat (lock, frequency, callsign, site) and how many Lynxes manage it. On the Lynx side, `lynx_hub_bridge.py` in the Lynx receiver does the calling.
+**The control port** carries each Lynx Remote Rx's heartbeat (lock, frequency, callsign, site, version, MER) and the settings sent back to it. The hub takes a heartbeat only from the address the receiver's passphrase-checked SRT comes from. The dashboard shows it for each receiver.
+
+**Managing a receiver from here.** Tick **Manage it from here** and the receiver gets a hub key. Put its settings block (under the receiver, ready to paste) into the Remote Rx's `/etc/lynx-slave.conf` once; from then on its frequency, symbol rate, name, locator and SRT latency are set on this page, and **Update…** on the dashboard moves it to a new version. The Remote Rx trusts its own key (its repeater's Lynx) and this hub key alike, so either can be withdrawn on its own; whoever controls this box can retune it. Settings carry the time they were saved, so the newest change wins: manage each receiver from one place.
+
+**Managing it from a repeater's Lynx instead.** The Lynx subscribes to the receiver on the control port through `lynx_hub_bridge.py` (in the Lynx receiver's repository, `docs/HUB.md`), with the settings signed by the key the two share. The hub passes them on but never holds that key.
 
 **Viewer limits:** The overall limit caps every stream on the hub together. A repeater's own limit (this box's, or `gb3oo:20` in the list) covers all its streams: the whole one and each programme's (`gb3oo-1`, `gb3oo-2`) count together. So 30 overall and 20 on each repeater does what it says.
 

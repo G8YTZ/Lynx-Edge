@@ -22,11 +22,14 @@
  *   path gb3jt udp 10100 max 20
  *   path gb3oo max 10       a repeater's limit covers its programme streams
  *                           too (gb3oo-1, gb3oo-2): they count together
- *   receiver rx-g4xyz port 9901 passphrase SECRET max 5
- *                           a remote receiver: it calls its own port with its
- *                           own passphrase, from anywhere, and viewers read it
- *                           on the shared port as read:rx-g4xyz. Nothing else
- *                           can publish to that stream.
+ *   rxport 9901             the receivers' port: every remote receiver calls it
+ *                           as publish:NAME, with its own passphrase
+ *   receiver rx-g4xyz passphrase SECRET max 5
+ *                           a remote receiver: it calls the receivers' port with
+ *                           its own passphrase, from anywhere, and viewers read
+ *                           it on the shared port as read:rx-g4xyz. Nothing else
+ *                           can publish to that stream. "port 9902" gives it a
+ *                           port of its own instead, where any stream ID will do.
  *   control 9930            the receivers' heartbeat and settings (UDP), so a
  *                           Lynx receiver that manages one can reach it
  *                           through the hub: neither end can be called.
@@ -119,10 +122,14 @@ typedef struct {
     time_t ctl_seen;
     char rx_line[LINE_LEN];            /* its last "RX1 ..." and "SITE ..." lines, for the web page */
     char site_line[LINE_LEN];
+    char cfg_line[LINE_LEN], ver_line[LINE_LEN], tun_line[LINE_LEN], net_line[LINE_LEN];
+    char quality[LINE_LEN * 2];        /* its quality lines, joined with spaces */
     Sub subs[MAX_SUBS];
     uint64_t ctl_in, ctl_out;          /* control datagrams in from it, and passed back to it */
 } Rx;
 static int ctl_fd = -1, cfg_control = 0;
+static SRTSOCKET rx_listener = SRT_INVALID_SOCK;   /* the receivers' shared port */
+static int cfg_rxport = 0;
 static Rx rxs[MAX_RX];
 
 static Path paths[MAX_PATHS];
@@ -229,6 +236,8 @@ static void drop_path(int p)
 typedef struct { char name[NAME_LEN]; int port; char pass[PASS_LEN]; } RxWant;
 static void sync_receivers(const RxWant *want, int n, int shared_port);
 static void open_control(int port);
+static void open_rxport(int port, int shared_port);
+static int find_rx(const char *name);
 
 /* Read the config file. On a reload, streams that remain keep their viewers. */
 static int load_config(int first)
@@ -241,7 +250,7 @@ static int load_config(int first)
     struct { char name[NAME_LEN]; int max, udp, rx; } want[MAX_PATHS];
     RxWant want_rx[MAX_RX];
     int n_want = 0, n_want_rx = 0;
-    int port = 8890, latency = 500, maxv = 0, control = 0;
+    int port = 8890, latency = 500, maxv = 0, control = 0, rxport = 0;
     char def[NAME_LEN] = "";
     Allow al[MAX_ALLOW];
     int n_al = 0;
@@ -261,6 +270,8 @@ static int load_config(int first)
             maxv = atoi(tok[1]);
         else if (!strcmp(tok[0], "control") && nt > 1)
             control = atoi(tok[1]);
+        else if (!strcmp(tok[0], "rxport") && nt > 1)
+            rxport = atoi(tok[1]);
         else if (!strcmp(tok[0], "default") && nt > 1 && valid_name(tok[1]))
             snprintf(def, sizeof def, "%s", tok[1]);
         else if (!strcmp(tok[0], "allow") && nt > 1 && n_al < MAX_ALLOW) {
@@ -307,8 +318,8 @@ static int load_config(int first)
                 else if (!strcmp(tok[i], "max"))
                     rmax = atoi(tok[i + 1]);
             }
-            if (!valid_name(tok[1]) || rport < 1 || rport > 65535 || strlen(pass) < 10 || strlen(pass) >= PASS_LEN) {
-                logf_("config: ignoring receiver '%s' (it needs a name, a port and a passphrase of 10 to 79 characters)", tok[1]);
+            if (!valid_name(tok[1]) || rport < 0 || rport > 65535 || strlen(pass) < 10 || strlen(pass) >= PASS_LEN) {
+                logf_("config: ignoring receiver '%s' (it needs a name and a passphrase of 10 to 79 characters)", tok[1]);
                 continue;
             }
             memcpy(want[n_want].name, tok[1], strlen(tok[1]) + 1);
@@ -377,6 +388,7 @@ static int load_config(int first)
     }
     sync_receivers(want_rx, n_want_rx, port);
     open_control(control);
+    open_rxport(rxport, port);
     return 0;
 }
 
@@ -626,7 +638,13 @@ static void accept_one(SRTSOCKET from, int rx)
     char name[NAME_LEN];
     if (rx >= 0)
         p = rxs[rx].used ? find_path(rxs[rx].name) : -1;
-    else {
+    else if (from == rx_listener) {
+        char sid[513] = "";
+        int sl = sizeof sid - 1, rl;
+        srt_getsockflag(s, SRTO_STREAMID, sid, &sl);
+        sid[sl > 0 ? sl : 0] = 0;
+        p = parse_streamid(sid, &rl, name) || find_rx(name) < 0 ? -1 : find_path(name);
+    } else {
         char sid[513] = "";
         int sl = sizeof sid - 1;
         srt_getsockflag(s, SRTO_STREAMID, sid, &sl);
@@ -688,6 +706,39 @@ static int on_listen_rx(void *opaq, SRTSOCKET ns, int hsv, const struct sockaddr
         if (say)
             logf_("refused %s on receiver %s's port: %s", who, name,
                   rc == SRT_REJX_CONFLICT ? "the receiver is already connected" : "no such receiver");
+        srt_setrejectreason(ns, rc);
+        return -1;
+    }
+    return 0;
+}
+
+/* The receivers' shared port: the stream ID names the receiver, and that
+ * receiver's passphrase is set on this one connection, so SRT checks it
+ * before anything is accepted. */
+static int on_listen_rxs(void *opaq, SRTSOCKET ns, int hsv, const struct sockaddr *peer, const char *sid)
+{
+    (void)opaq;
+    (void)hsv;
+    int role, rc = 0;
+    char name[NAME_LEN] = "", who[64];
+    addr_str(peer, who, sizeof who);
+    pthread_mutex_lock(&mu);
+    int r = -1, p = -1;
+    if (parse_streamid(sid, &role, name) || role != ROLE_PUBLISH)
+        rc = SRT_REJX_BAD_REQUEST;
+    else if ((r = find_rx(name)) < 0 || rxs[r].port || (p = find_path(name)) < 0)
+        rc = SRT_REJX_NOTFOUND;            /* not a receiver, or one with a port of its own */
+    else if (paths[p].publisher >= 0 && time(NULL) - paths[p].last_data < 3)
+        rc = SRT_REJX_CONFLICT;
+    else if (srt_setsockflag(ns, SRTO_PASSPHRASE, rxs[r].pass, (int)strlen(rxs[r].pass)) == SRT_ERROR)
+        rc = SRT_REJX_FALLBACK;
+    int say = rc && should_log(ip_of(peer), rc);
+    pthread_mutex_unlock(&mu);
+    if (rc) {
+        if (say)
+            logf_("refused %s on the receivers' port, stream ID '%s': %s", who, sid ? sid : "",
+                  rc == SRT_REJX_CONFLICT ? "the receiver is already connected"
+                  : rc == SRT_REJX_NOTFOUND ? "no such receiver" : "it must be publish:NAME");
         srt_setrejectreason(ns, rc);
         return -1;
     }
@@ -761,9 +812,9 @@ static void sync_receivers(const RxWant *want, int n, int shared_port)
         if (r < MAX_RX)
             continue;                  /* already listening */
         for (int q = 0; q < MAX_RX; q++)
-            if (rxs[q].used && rxs[q].port == want[w].port)
+            if (rxs[q].used && want[w].port && rxs[q].port == want[w].port)
                 dup = 1;
-        if (dup || want[w].port == shared_port) {
+        if (want[w].port && (dup || want[w].port == shared_port)) {
             logf_("receiver %s: port %d is already in use on the hub", want[w].name, want[w].port);
             continue;
         }
@@ -771,20 +822,45 @@ static void sync_receivers(const RxWant *want, int n, int shared_port)
             ;
         if (r == MAX_RX)
             break;
-        SRTSOCKET ls = make_listener(want[w].port, want[w].pass, on_listen_rx, (void *)(intptr_t)r);
-        if (ls == SRT_INVALID_SOCK)
-            continue;
+        SRTSOCKET ls = SRT_INVALID_SOCK;
+        if (want[w].port) {
+            ls = make_listener(want[w].port, want[w].pass, on_listen_rx, (void *)(intptr_t)r);
+            if (ls == SRT_INVALID_SOCK)
+                continue;
+        }
         memset(&rxs[r], 0, sizeof rxs[r]);
         rxs[r].used = 1;
         rxs[r].ls = ls;
         rxs[r].port = want[w].port;
         memcpy(rxs[r].name, want[w].name, NAME_LEN);
         memcpy(rxs[r].pass, want[w].pass, PASS_LEN);
-        logf_("receiver %s: listening on :%d", rxs[r].name, rxs[r].port);
+        if (rxs[r].port)
+            logf_("receiver %s: listening on :%d", rxs[r].name, rxs[r].port);
     }
 }
 
 /* ------------------------------------------------------------ control */
+
+static void open_rxport(int port, int shared_port)
+{
+    if (port == cfg_rxport && (port == 0 || rx_listener != SRT_INVALID_SOCK))
+        return;
+    if (rx_listener != SRT_INVALID_SOCK) {
+        srt_epoll_remove_usock(eid, rx_listener);
+        srt_close(rx_listener);
+        rx_listener = SRT_INVALID_SOCK;
+    }
+    cfg_rxport = port;
+    if (port <= 0)
+        return;
+    if (port == shared_port) {
+        logf_("the receivers' port can't be the viewing port (%d)", port);
+        return;
+    }
+    rx_listener = make_listener(port, NULL, on_listen_rxs, NULL);
+    if (rx_listener != SRT_INVALID_SOCK)
+        logf_("receivers call :%d (UDP/SRT)", port);
+}
 
 static void open_control(int port)
 {
@@ -887,7 +963,22 @@ static void read_control(void)
                         keep_line(x->rx_line, t, LINE_LEN);
                     else if (!strncmp(t, "SITE ", 5))
                         keep_line(x->site_line, t, LINE_LEN);
+                    else if (!strncmp(t, "CFG ", 4))
+                        keep_line(x->cfg_line, t, LINE_LEN);
+                    else if (!strncmp(t, "VER ", 4))
+                        keep_line(x->ver_line, t, LINE_LEN);
+                    else if (!strncmp(t, "TUN ", 4))
+                        keep_line(x->tun_line, t, LINE_LEN);
+                    else if (!strncmp(t, "NET ", 4))
+                        keep_line(x->net_line, t, LINE_LEN);
                 }
+            } else if (nl) {
+                size_t q = 0;
+                for (const char *t = nl + 1; *t && q < sizeof x->quality - 1; t++)
+                    x->quality[q++] = (*t >= 32 && *t < 127 && *t != '"' && *t != '\\') ? *t : ' ';
+                while (q && x->quality[q - 1] == ' ')
+                    q--;
+                x->quality[q] = 0;
             }
             for (int i = 0; i < MAX_SUBS; i++)
                 if (x->subs[i].seen && now - x->subs[i].seen <= SUB_TTL)
@@ -1003,7 +1094,7 @@ static void check_conn(int c)
 
 /* ------------------------------------------------------------ control */
 
-static char cmdbuf[1024];
+static char cmdbuf[8192];
 static size_t cmdlen;
 
 static void command(char *line)
@@ -1026,6 +1117,31 @@ static void command(char *line)
     } else if (!strncmp(line, "unblock", 7)) {
         memset(blocks, 0, sizeof blocks);
         logf_("all blocks lifted");
+    } else if (!strncmp(line, "send ", 5)) {
+        /* send NAME HEX: Lynx-Edge's own signed settings or Update for a
+         * receiver, managed from its web page. From the control port, to
+         * where the receiver's heartbeat comes from. */
+        char name[NAME_LEN + 8];
+        int off = 0;
+        if (sscanf(line + 5, "%40s %n", name, &off) != 1 || !off)
+            return;
+        const char *hex = line + 5 + off;
+        int r = find_rx(name);
+        size_t hl = strlen(hex);
+        if (r < 0 || ctl_fd < 0 || !rxs[r].ctl_seen || time(NULL) - rxs[r].ctl_seen > 60 || hl % 2 || hl > 8000) {
+            logf_("receiver %s: nothing sent (not heard from lately)", name);
+            return;
+        }
+        unsigned char out[4000];
+        size_t n = 0;
+        for (size_t i = 0; i < hl; i += 2) {
+            unsigned v;
+            if (sscanf(hex + i, "%2x", &v) != 1)
+                return;
+            out[n++] = (unsigned char)v;
+        }
+        ctl_send(out, n, &rxs[r].ctl);
+        rxs[r].ctl_out++;
     } else if (!strncmp(line, "quit", 4))
         stopping = 1;
 }
@@ -1080,9 +1196,11 @@ static void stats(void)
                     nsub++;
         PUT("%s{\"name\":\"%s\",\"max\":%d,\"local\":%s,\"rx_port\":%d,"
             "\"rx_heard_s\":%ld,\"rx_status\":\"%s\",\"rx_site\":\"%s\",\"rx_managers\":%d,"
+            "\"rx_cfg\":\"%s\",\"rx_ver\":\"%s\",\"rx_tun\":\"%s\",\"rx_net\":\"%s\",\"rx_quality\":\"%s\","
             "\"bytes_in\":%llu,\"idle_s\":%ld,\"conns\":[",
             first ? "" : ",", paths[p].name, paths[p].max, paths[p].udp_port ? "true" : "false", x ? x->port : 0,
             x && x->ctl_seen ? (long)(now - x->ctl_seen) : -1L, x ? x->rx_line : "", x ? x->site_line : "", nsub,
+            x ? x->cfg_line : "", x ? x->ver_line : "", x ? x->tun_line : "", x ? x->net_line : "", x ? x->quality : "",
             (unsigned long long)paths[p].bytes_in,
             paths[p].last_data ? (long)(now - paths[p].last_data) : -1L);
         first = 0;
@@ -1152,8 +1270,8 @@ int main(int argc, char **argv)
         pthread_mutex_lock(&mu);
         if (r > 0) {
             for (int i = 0; i < nrd; i++) {
-                if (rd[i] == listener) {
-                    accept_one(listener, -1);
+                if (rd[i] == listener || (rx_listener != SRT_INVALID_SOCK && rd[i] == rx_listener)) {
+                    accept_one(rd[i], -1);
                     continue;
                 }
                 int r;
@@ -1202,8 +1320,10 @@ int main(int argc, char **argv)
         if (conns[c].used)
             srt_close(conns[c].s);
     for (int r = 0; r < MAX_RX; r++)
-        if (rxs[r].used)
+        if (rxs[r].used && rxs[r].ls != SRT_INVALID_SOCK)
             srt_close(rxs[r].ls);
+    if (rx_listener != SRT_INVALID_SOCK)
+        srt_close(rx_listener);
     srt_close(listener);
     srt_cleanup();
     return 0;

@@ -17,6 +17,8 @@ Each output runs in its own ffmpeg process with automatic restart, so one failin
 destination never disturbs the others. Web GUI and API on http_port (default 8081; VLC has 8080).
 A read-only SNMP agent is built in (off by default): lynxEdge in mibs/LYNX-MIB.txt.
 """
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -40,7 +42,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.18.2"
+VERSION = "0.19.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -155,25 +157,47 @@ def validate_hub(h: dict) -> None:
         if int(st.get("max", 0) or 0) < 0:
             raise ValueError(f"Public viewing: viewer limit for {st.get('name')} can't be negative")
     rx_ports = {}
+    rxp = int(h.get("rx_port", 0) or 0)
+    if rxp:
+        if not 1 <= rxp <= 65535:
+            raise ValueError("Remote receivers: the receivers' port must be 1 to 65535")
+        if rxp == int(h.get("port", 8890)):
+            raise ValueError("Remote receivers: the receivers' port can't be the viewing port")
+        rx_ports[rxp] = "the receivers' port"
     ctl = int(h.get("control_port", 0) or 0)
     if ctl:
         if not 1 <= ctl <= 65535:
             raise ValueError("Remote receivers: control port must be 1 to 65535")
         if ctl == int(h.get("port", 8890)):
             raise ValueError("Remote receivers: the control port can't be the viewing port")
+        if ctl in rx_ports:
+            raise ValueError("Remote receivers: the control port can't be the receivers' port")
         rx_ports[ctl] = "the control port"
     for rx in h.get("receivers", []):
         n = str(rx.get("name", ""))
         names.append(n)
-        port = int(rx.get("port", 0) or 0)
-        if not 1 <= port <= 65535:
-            raise ValueError(f"Remote receiver {n}: port must be 1 to 65535")
-        if port == int(h.get("port", 8890)):
-            raise ValueError(f"Remote receiver {n}: port {port} is the shared viewing port")
-        if port in rx_ports:
-            raise ValueError(f"Remote receiver {n}: port {port} is already {rx_ports[port]}"
-                             + ("" if rx_ports[port] == "the control port" else "'s"))
-        rx_ports[port] = n
+        port = rx_own_port(h, rx)
+        if not port and not rxp:
+            raise ValueError(f"Remote receiver {n}: set the receivers' port")
+        if port:
+            if not 1 <= port <= 65535:
+                raise ValueError(f"Remote receiver {n}: port must be 1 to 65535")
+            if port == int(h.get("port", 8890)):
+                raise ValueError(f"Remote receiver {n}: port {port} is the shared viewing port")
+            if port in rx_ports:
+                raise ValueError(f"Remote receiver {n}: port {port} is already {rx_ports[port]}"
+                                 + ("" if rx_ports[port].startswith("the ") else "'s"))
+            rx_ports[port] = n
+        hk = str(rx.get("hub_key", "") or "")
+        if hk and (len(hk) < 16 or len(hk) > 128 or not hk.isascii() or any(c.isspace() for c in hk)):
+            raise ValueError(f"Remote receiver {n}: hub key must be 16 to 128 plain characters, no spaces")
+        m = rx.get("manage") or {}
+        if hk and m.get("freq_khz"):
+            if not (0 < int(m.get("freq_khz") or 0) < 100_000_000 and 0 < int(m.get("sr") or 0) < 100_000):
+                raise ValueError(f"Remote receiver {n}: frequency and symbol rate (or bandwidth) must both be set")
+            lat = m.get("srt_latency")
+            if lat not in (None, "") and not 20 <= int(lat) <= 8000:
+                raise ValueError(f"Remote receiver {n}: SRT latency must be 20 to 8000 ms, or blank")
         pw = str(rx.get("passphrase", ""))
         if not 10 <= len(pw) <= 79 or not pw.isascii() or any(c.isspace() for c in pw):
             raise ValueError(f"Remote receiver {n}: passphrase must be 10 to 79 plain characters, no spaces")
@@ -189,6 +213,14 @@ def validate_hub(h: dict) -> None:
             ipaddress.IPv4Network(str(net), strict=False)
         except ValueError:
             raise ValueError(f"Public viewing: '{net}' is not a network such as 192.168.0.0/16")
+
+
+def rx_own_port(h: dict, rx: dict) -> int:
+    """A receiver's own port, or 0 when it calls the receivers' shared port
+    (an older config gave each its own; the one equal to the shared port is
+    simply on it)."""
+    p = int(rx.get("port", 0) or 0)
+    return 0 if p == int(h.get("rx_port", 0) or 0) else p
 
 
 def check_listen_ports(data: dict) -> None:
@@ -210,7 +242,9 @@ def check_listen_ports(data: dict) -> None:
             raise ValueError(f"Public viewing: ports {METER_PORT}-{FANOUT_BASE_PORT + 99} are used internally")
         used[port] = "Public viewing"
         for rx in h.get("receivers", []):
-            rp = int(rx.get("port", 0) or 0)
+            rp = rx_own_port(h, rx)
+            if not rp:
+                continue
             if rp in used:
                 raise ValueError(f"Remote receiver {rx.get('name')}: port {rp} is already used by {used[rp]}")
             if METER_PORT <= rp < FANOUT_BASE_PORT + 100:
@@ -975,9 +1009,12 @@ def write_hub_conf(h: dict) -> None:
         lines.append(f"path {st['name']} max {int(st.get('max', 0) or 0)}")
     if int(h.get("control_port", 0) or 0):
         lines.append(f"control {int(h['control_port'])}")
+    if int(h.get("rx_port", 0) or 0):
+        lines.append(f"rxport {int(h['rx_port'])}")
     for rx in h.get("receivers", []):
-        lines.append(f"receiver {rx['name']} port {int(rx['port'])} passphrase {rx['passphrase']}"
-                     f" max {int(rx.get('max', 0) or 0)}")
+        own = rx_own_port(h, rx)
+        lines.append(f"receiver {rx['name']}" + (f" port {own}" if own else "") +
+                     f" passphrase {rx['passphrase']} max {int(rx.get('max', 0) or 0)}")
     HUB_DIR.mkdir(exist_ok=True)
     tmp = HUB_CONF.with_suffix(".tmp")
     # Receivers' passphrases are in it: readable by this user only.
@@ -1047,6 +1084,10 @@ class Hub(Supervised):
             for i in [i for i in d if i not in live_ids]:
                 d.pop(i)
         self.snapshot = snap
+        try:
+            manage_receivers(snap)
+        except Exception as e:          # never let managing stop the figures
+            self.add_log(f"managing receivers: {e}")
         out = sum(c["mbps"] for p in snap.get("paths", []) for c in p["conns"] if c["role"] == "read")
         self.stats = {"bitrate": f"{out * 1000:.1f}kbits/s", "updated": time.time()}
         return True
@@ -1078,10 +1119,14 @@ class Hub(Supervised):
                 "source": ("this Lynx-Edge's input" if n == local else
                            (pub["addr"] if pub else
                             f"waiting for the receiver to call port {rx['port']}" if rx else "no source connected")),
-                "rx": {"port": int(rx["port"]), "label": rx.get("label", ""),
+                "rx": {"port": rx_own_port(h, rx) or int(h.get("rx_port", 0) or 0),
+                       "own_port": bool(rx_own_port(h, rx)), "label": rx.get("label", ""),
                        "since": pub["since"] if pub else None,
                        "heard_s": p.get("rx_heard_s", -1), "status": p.get("rx_status", ""),
-                       "site": p.get("rx_site", ""), "managers": p.get("rx_managers", 0)} if rx else None,
+                       "site": p.get("rx_site", ""), "managers": p.get("rx_managers", 0),
+                       "version": p.get("rx_ver", "")[4:], "tuner": p.get("rx_tun", "")[4:],
+                       "net": p.get("rx_net", "")[4:], "quality": p.get("rx_quality", ""),
+                       "manage": rx_manage_state(rx, p)} if rx else None,
                 "on_air": on_air, "in_kbps": round(self.in_kbps.get(n, 0.0), 1) if on_air else 0.0,
                 "max": (int(h.get("local_max", 0) or 0) if n == local else
                         int(rx.get("max", 0) or 0) if rx else
@@ -1097,6 +1142,110 @@ class Hub(Supervised):
                 "blocked": snap.get("blocked", 0), "streams": streams,
                 "error": None if live else (_hub_build["error"] if h.get("enabled") else None),
                 "last_log": st["last_log"], "restarts": st["restarts"]}
+
+
+# ---------------------------------------------------------------- managing receivers from here
+# A remote receiver trusts settings signed with its own key (the repeater's
+# Lynx) or with the hub key it was given here: the same packets Lynx sends,
+# LYNXCFG1 for settings and LYNXUPD1 for Update, passed to the receiver by
+# the hub from its control port. Versions are the time a change was saved,
+# so the newest change wins whichever side made it.
+RX_CFG_MAGIC, RX_UPD_MAGIC = "LYNXCFG1", "LYNXUPD1"
+RX_MANAGE_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency")
+_rx_sent = {}            # name -> when settings were last sent
+_rx_update = {}          # name -> {"v", "ref", "until", "from_ver", "result"}
+
+
+def _signed(magic: str, body: dict, key: str) -> bytes:
+    head = magic + "\n" + json.dumps(body, separators=(",", ":"))
+    return (head + "\n" + hmac.new(key.encode(), head.encode(), hashlib.sha256).hexdigest() + "\n").encode()
+
+
+def rx_settings_body(rx: dict) -> dict:
+    m = rx.get("manage") or {}
+    body = {"v": int(m.get("v", 0) or 0), "freq_khz": int(m["freq_khz"]), "sr": int(m["sr"]),
+            "name": str(m.get("name", "") or ""), "locator": str(m.get("locator", "") or "")}
+    if m.get("srt_latency") not in (None, ""):
+        body["srt_latency"] = int(m["srt_latency"])
+    return body
+
+
+def stamp_receivers(old: dict, new: dict) -> None:
+    """A new version, the time now, for every receiver whose settings changed."""
+    before = {r.get("name"): r for r in old.get("receivers", [])}
+    now = int(time.time())
+    for rx in new.get("receivers", []):
+        m = rx.get("manage") or {}
+        if not m.get("freq_khz"):
+            continue
+        om = (before.get(rx.get("name")) or {}).get("manage") or {}
+        changed = any(str(m.get(k, "") or "") != str(om.get(k, "") or "") for k in RX_MANAGE_FIELDS)
+        changed = changed or rx.get("hub_key") != (before.get(rx.get("name")) or {}).get("hub_key")
+        if changed or not m.get("v"):
+            m["v"] = max(now, int(om.get("v", 0) or 0) + 1)
+        else:
+            m["v"] = om.get("v", m.get("v"))
+        rx["manage"] = m
+
+
+def _rx_cfg_version(p: dict):
+    v = (p.get("rx_cfg") or "")[4:].strip()
+    return int(v) if v.isdigit() else None
+
+
+def rx_manage_state(rx: dict, p: dict) -> dict:
+    m = rx.get("manage") or {}
+    if not rx.get("hub_key"):
+        return {"state": "off"}
+    have = _rx_cfg_version(p)
+    want = int(m.get("v", 0) or 0)
+    upd = _rx_update.get(rx["name"])
+    st = {"want": want, "have": have,
+          "update": ({"ref": upd["ref"], "result": upd.get("result"), "busy": time.time() < upd["until"]}
+                     if upd else None)}
+    if not m.get("freq_khz"):
+        st["state"] = "nothing to send"
+    elif (p.get("rx_cfg") or "") == "CFG -":
+        st["state"] = "the receiver has no key for this hub"
+    elif have is None:
+        st["state"] = "waiting for its heartbeat"
+    elif have >= want:
+        st["state"] = "applied"
+    else:
+        st["state"] = "sending"
+    return st
+
+
+def manage_receivers(snap: dict) -> None:
+    """Once a second, with the hub's figures: send settings to any receiver
+    behind on them, and an Update that is still waiting to take."""
+    h = cfg.get("hub") or {}
+    by_name = {p["name"]: p for p in snap.get("paths", [])}
+    now = time.time()
+    for rx in h.get("receivers", []):
+        key, name = rx.get("hub_key"), rx["name"]
+        p = by_name.get(name) or {}
+        heard = 0 <= p.get("rx_heard_s", -1) <= 10
+        if not key or not heard:
+            continue
+        m = rx.get("manage") or {}
+        have = _rx_cfg_version(p)
+        if m.get("freq_khz") and have is not None and have < int(m.get("v", 0) or 0) \
+                and now - _rx_sent.get(name, 0) >= 5:
+            _rx_sent[name] = now
+            hub.send(f"send {name} {_signed(RX_CFG_MAGIC, rx_settings_body(rx), key).hex()}")
+            hub.add_log(f"receiver {name}: settings v{m['v']} sent (it has v{have})")
+        upd = _rx_update.get(name)
+        if upd and not upd.get("result"):
+            ver = (p.get("rx_ver") or "")[4:]
+            if ver and ver != upd["from_ver"]:
+                upd["result"] = f"now running {ver}"
+                hub.add_log(f"receiver {name}: {upd['result']}")
+            elif now >= upd["until"]:
+                upd["result"] = "no change after two minutes: see its journal"
+            elif now - upd.get("sent", 0) >= 10:
+                upd["sent"] = now
+                hub.send(f"send {name} {_signed(RX_UPD_MAGIC, {'v': upd['v'], 'cmd': 'update', 'ref': upd['ref']}, key).hex()}")
 
 
 hub = Hub()
@@ -1131,6 +1280,7 @@ def ensure_output(o: dict) -> Supervised:
 def apply_config(new: dict) -> None:
     global cfg
     validate(new)
+    stamp_receivers(cfg.get("hub") or {}, new.get("hub") or {})
     with lock:
         old = cfg
         cfg = new
@@ -1987,6 +2137,21 @@ def api_output(oid: str, action: str):
         p.restart()
     else:
         raise HTTPException(400, "action must be start, stop or restart")
+    return {"ok": True}
+
+
+@app.post("/api/hub/receiver/{name}/update")
+def api_rx_update(name: str, ref: str = "remote-rx-hub"):
+    """Tell a receiver to update itself to a branch, signed with its hub key."""
+    rx = next((r for r in (cfg.get("hub") or {}).get("receivers", []) if r.get("name") == name), None)
+    if not rx or not rx.get("hub_key"):
+        raise HTTPException(404, "no such receiver managed here")
+    if not re.match(r"^[A-Za-z0-9._/-]{1,100}$", ref):
+        raise HTTPException(400, "a branch name, such as remote-rx-hub")
+    p = next((x for x in hub.snapshot.get("paths", []) if x["name"] == name), {})
+    _rx_update[name] = {"v": int(time.time()), "ref": ref, "until": time.time() + 120,
+                        "from_ver": (p.get("rx_ver") or "")[4:], "result": None, "sent": 0}
+    hub.add_log(f"receiver {name}: asked to update to {ref}")
     return {"ok": True}
 
 
