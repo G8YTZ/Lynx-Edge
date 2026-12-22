@@ -826,7 +826,8 @@ let rxLive = {};
 function wifiState(r, w) {
   const h = rxLive[r.name];
   if (!h) return "receiver not heard";
-  if (!h.wifi) return "receiver can't report Wi-Fi yet";
+  if (!h.wifi) return h.heard_s < 0 || h.heard_s > 30 ? (h.heard_s < 0 ? "no heartbeat from the receiver" : `no heartbeat for ${fmtAge(h.heard_s)}`)
+    : "receiver can't report Wi-Fi yet: Update it";
   return wifiWords(h.wifi, w.ssid, h.wifi.have.includes(w.ssid) ? "on the receiver" : "sending…");
 }
 // Green In use, amber Available, red Unavailable (Justin, 22 Dec 2026),

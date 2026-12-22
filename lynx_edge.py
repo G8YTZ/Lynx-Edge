@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.27.0"
+VERSION = "0.27.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1148,7 +1148,9 @@ class Hub(Supervised):
                        "site": p.get("rx_site", ""), "managers": p.get("rx_managers", 0),
                        "version": p.get("rx_ver", "")[4:], "tuner": p.get("rx_tun", "")[4:],
                        "net": p.get("rx_net", "")[4:], "quality": p.get("rx_quality", ""),
-                       "wifi": rx_wifi_view(p.get("rx_wifi", "")),
+                       # Only from a heartbeat heard lately: an old one would say
+                       # "in use" for a network the receiver has left.
+                       "wifi": rx_wifi_view(p.get("rx_wifi", "")) if 0 <= p.get("rx_heard_s", -1) <= 30 else None,
                        "manage": rx_manage_state(rx, p)} if rx else None,
                 "on_air": on_air, "in_kbps": round(self.in_kbps.get(n, 0.0), 1) if on_air else 0.0,
                 "max": (int(h.get("local_max", 0) or 0) if n == local else

@@ -103,6 +103,7 @@ typedef struct {
     int path;
     char addr[64];
     uint32_t ip;
+    char tok[33];                      /* a receiver's session token, from publish:NAME:TOKEN */
     time_t since;
     uint64_t dropped;                  /* packets skipped: the viewer's send buffer was full */
     uint64_t bytes;                    /* payload actually relayed to (or from) this connection */
@@ -655,7 +656,7 @@ static void accept_one(SRTSOCKET from, int rx)
     if (s == SRT_INVALID_SOCK)
         return;
     int role = ROLE_PUBLISH, p;
-    char name[NAME_LEN];
+    char name[NAME_LEN], tok[33] = "";
     if (rx >= 0)
         p = rxs[rx].used ? find_path(rxs[rx].name) : -1;
     else if (from == rx_listener) {
@@ -664,6 +665,21 @@ static void accept_one(SRTSOCKET from, int rx)
         srt_getsockflag(s, SRTO_STREAMID, sid, &sl);
         sid[sl > 0 ? sl : 0] = 0;
         p = parse_streamid(sid, &rl, name) || find_rx(name) < 0 ? -1 : find_path(name);
+        /* "publish:NAME:TOKEN": the token its heartbeat carries, so the
+         * heartbeat is taken from wherever it comes: behind a carrier NAT
+         * (Starlink) the heartbeat and the SRT can leave from different
+         * public addresses (22 Dec 2026). Only from a connection that
+         * passed the passphrase, as this one has. */
+        const char *t = strchr(sid, ':');
+        t = t ? strchr(t + 1, ':') : NULL;
+        if (t) {
+            size_t n = 0;
+            for (t++; n < sizeof tok - 1 && ((t[n] >= '0' && t[n] <= '9') || (t[n] >= 'a' && t[n] <= 'f')); n++)
+                tok[n] = t[n];
+            if (n < 16 || t[n])
+                n = 0;                 /* not a token: 16 to 32 hex digits, nothing after */
+            tok[n] = 0;
+        }
     } else {
         char sid[513] = "";
         int sl = sizeof sid - 1;
@@ -693,6 +709,7 @@ static void accept_one(SRTSOCKET from, int rx)
     k->since = time(NULL);
     addr_str((struct sockaddr *)&sa, k->addr, sizeof k->addr);
     k->ip = ip_of((struct sockaddr *)&sa);
+    memcpy(k->tok, tok, sizeof k->tok);
     int ev = SRT_EPOLL_IN | SRT_EPOLL_ERR;
     srt_epoll_add_usock(eid, s, &ev);
     if (role == ROLE_PUBLISH) {
@@ -1014,7 +1031,8 @@ static void read_control(int fd, int port)
             continue;
         memcpy(head, buf, hl);
         head[hl] = 0;
-        if (sscanf(head, "LXH1 %15s %40s", kind, name) != 2)
+        char htok[40] = "";
+        if (sscanf(head, "LXH1 %15s %40s %39s", kind, name, htok) < 2)
             continue;
         int r = valid_name(name) ? find_rx(name) : -1;
         Rx *x = r >= 0 ? &rxs[r] : NULL;
@@ -1026,7 +1044,8 @@ static void read_control(int fd, int port)
             /* Only from where its SRT comes from: that connection proved the passphrase. */
             int p = x ? find_path(x->name) : -1;
             int c = p >= 0 ? paths[p].publisher : -1;
-            if (c < 0 || conns[c].ip != from.sin_addr.s_addr) {
+            int by_tok = c >= 0 && conns[c].tok[0] && !strcmp(conns[c].tok, htok);
+            if (c < 0 || (!by_tok && conns[c].ip != from.sin_addr.s_addr)) {
                 if (should_log(from.sin_addr.s_addr, 3001))
                     logf_("ignored %s's heartbeat from %s: not where that receiver's SRT comes from", name, who);
                 continue;
