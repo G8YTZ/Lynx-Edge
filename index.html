@@ -507,13 +507,13 @@ function drawJoins(pv) {
     if (j.state === "approved")
       return `<div class="stream"><h3>${esc(j.rx)} <span class="badge live">${j.verified ? "back by itself" : "approved"}</span></h3>
         <div class="meta">${j.verified ? "It proved itself with its hub key and was given its current details. " : ""}Its settings went to ${esc(j.ip)}; it restarts and shows under Public viewing within a minute.</div></div>`;
-    const name = j.former || j.had || slug("rx-" + (j.name || j.host)) || "rx-new";
+    const name = j.auto_name || j.former || j.had || slug("rx-" + (j.name || j.host)) || "rx-new";
     return `<div class="stream" id="join-${j.id}"><h3>Code <span style="font-size:22px;letter-spacing:2px">${esc(j.code)}</span>
         <span class="meta" style="margin:0">${esc(j.host || "?")} from ${esc(j.ip)}${j.name ? " · " + esc(j.name) : ""}${j.locator ? " " + esc(j.locator) : ""}${j.had ? " · was " + esc(j.had) : ""}${TUNER_NAMES[j.tuner] ? " · " + TUNER_NAMES[j.tuner] : ""} · waiting ${fmtAge(j.waiting_s || 0)}</span></h3>
       <div class="meta">${j.former ? `<b>This is ${esc(j.former)}, which was deleted here</b>: it proved itself with that receiver's hub key. Approve brings it back.`
         : "Approve it only if the receiver's screen shows this same code."}</div>
       <div class="grid">
-        <div><label>Stream name<input data-j="name" value="${esc(name)}"></label></div>
+        <div><label>Stream name${j.auto_name ? " (given by the hub)" : ""}<input data-j="name" value="${esc(name)}" ${j.auto_name ? "readonly" : ""}></label></div>
         <div><label>Owner's callsign ${j.owner ? "(from their Enigma code)" : "(fixed once approved)"}<input data-j="owner" value="${esc(j.owner || "")}" ${j.owner ? "readonly" : ""} placeholder="e.g. G8YTZ" style="text-transform:uppercase"></label></div>
         <div><label>Town<input data-j="site_name" value="${esc(j.name || "")}" placeholder="e.g. Crowborough"></label></div>
         <div><label>Locator (6 characters)<input data-j="locator" value="${esc(j.locator || "")}" maxlength="6" placeholder="e.g. JO01AJ" style="text-transform:uppercase"></label></div>
@@ -529,7 +529,7 @@ async function joinAct(id, action) {
   if (action === "approve") {
     document.querySelectorAll(`#join-${id} [data-j]`).forEach(i => {
       body[i.dataset.j] = i.type === "number" ? (i.value === "" ? "" : Number(i.value)) : i.value.trim(); });
-    if (cfg && cfg.hub && cfg.hub.receivers.some(r => r.name === body.name) &&
+    if (cfg && cfg.hub && !document.querySelector(`#join-${id} [data-j=name]`).readOnly && cfg.hub.receivers.some(r => r.name === body.name) &&
         !confirm(`${body.name} is already here. Give it to this receiver, with a new passphrase and hub key?`)) return;
   } else if (!confirm("Refuse this receiver?")) return;
   try {
@@ -849,7 +849,7 @@ function drawRxCfg() {
   if (jc) jc.value = joinCmd();
   $("#rxCfg").innerHTML = rxs.length ? rxs.map((r, i) => `<div class="rxsum${rxOpen.has(i) ? " open" : ""}" onclick="rxToggle(${i})" id="rxsum-${i}">${rxSummary(r, i)}</div>` +
     (!rxOpen.has(i) ? "" : `<div class="grid rxdetail">
-      <div><label>Stream name<input data-rx="${i}" data-f="name" value="${esc(r.name)}" placeholder="e.g. rx-g4xyz"></label></div>
+      <div><label>Stream name${r.owner && r.hub_key ? " (fixed)" : ""}<input data-rx="${i}" data-f="name" value="${esc(r.name)}" ${r.owner && r.hub_key ? "readonly" : ""} placeholder="e.g. rx-g4xyz"></label></div>
       <div><label>Owner's callsign${r.owner ? " (fixed)" : ""}<input data-rx="${i}" data-f="owner" value="${esc(r.owner || "")}" ${r.owner ? "readonly" : ""} placeholder="e.g. G4XYZ (set once)" style="text-transform:uppercase"></label></div>
       ${r.port && r.port !== cfg.hub.rx_port ? `<div><label>Its own port (UDP, 0 = the receivers' port)<input data-rx="${i}" data-f="port" type="number" min="0" max="65535" value="${r.port}"></label></div>` : ""}
       <div><label>Passphrase<span style="display:flex;gap:6px"><input data-rx="${i}" data-f="passphrase" type="${rxShown.has(i) ? "text" : "password"}" autocomplete="off" value="${esc(r.passphrase)}">

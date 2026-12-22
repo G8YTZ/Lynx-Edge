@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.31.2"
+VERSION = "0.31.3"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -144,7 +144,12 @@ def keep_owners(old: dict, new: dict) -> None:
     none was set (one approved before owners were kept)."""
     before = {r.get("name"): r.get("owner") for r in old.get("receivers", [])}
     by_key = {r.get("hub_key"): r.get("owner") for r in old.get("receivers", []) if r.get("hub_key")}
+    # A member's receiver keeps the name the hub gave it (rx-CALL, rx-CALL-2...):
+    # only its town and locator are the member's to change.
+    named = {r["hub_key"]: r["name"] for r in old.get("receivers", []) if r.get("hub_key") and r.get("owner")}
     for rx in new.get("receivers", []):
+        if rx.get("hub_key") in named and rx.get("name") != named[rx["hub_key"]]:
+            raise ValueError(f"{named[rx['hub_key']]}: a member's receiver keeps the name the hub gave it")
         # Checked on saving, not on loading: a config from before must still start.
         m = rx.get("manage") or {}
         loc = str(m.get("locator", "") or "").strip().upper()
@@ -1966,7 +1971,9 @@ def joins_view() -> list:
             continue                    # it has what it needs, and stopped asking
         out.append({**{k: j.get(k) for k in ("id", "code", "state", "host", "name", "locator", "had",
                                              "freq_khz", "sr", "ip", "rx", "verified", "former", "owner", "tuner")},
-                    "waiting_s": int(now - j["first"]), "heard_s": int(now - j["last"])})
+                    "waiting_s": int(now - j["first"]), "heard_s": int(now - j["last"]),
+                    "auto_name": member_rx_name(cfg.get("hub") or {}, j["owner"], j.get("former") or "")
+                    if j.get("owner") else ""})
     return out
 
 
@@ -1974,16 +1981,36 @@ CALL_RE = re.compile(r"^[A-Z0-9]{1,4}[0-9][A-Z0-9/]{0,8}$")
 LOC_RE = re.compile(r"^[A-R]{2}[0-9]{2}[A-X]{2}$")
 
 
+def member_rx_name(h: dict, owner: str, former: str = "") -> str:
+    """The name the hub gives a member's receiver (Justin, 22 Dec 2026: only
+    the town and locator are the member's): rx-CALL for the first, then
+    rx-CALL-2, -3... A name is never given to a second receiver: not one in
+    use, not one of a deleted receiver whose key is still remembered. A
+    deleted receiver coming back with its old key gets its old name back."""
+    if former:
+        return former
+    base = "rx-" + re.sub(r"[^a-z0-9]+", "-", owner.lower()).strip("-")
+    taken = {r.get("name") for r in h.get("receivers", [])} | {e.get("name") for e in h.get("retired_keys", [])} \
+        | {st.get("name") for st in h.get("streams", [])} | {h.get("local_stream")}
+    n = 1
+    while (base if n == 1 else f"{base}-{n}") in taken:
+        n += 1
+    return base if n == 1 else f"{base}-{n}"
+
+
 def approve_join(jid: str, a: dict) -> str:
     """Add the receiver (or give an existing one new secrets) and let it in."""
     j = _joins.get(jid)
     if not j or time.time() - j["last"] > JOIN_TTL:
         raise ValueError("that request has gone: run the join command on the receiver again")
-    name = str(a.get("name", "")).strip()
-    if not ID_RE.match(name):
-        raise ValueError("stream name: lower case letters, digits, - or _")
     new = json.loads(json.dumps(cfg))
     h = new.setdefault("hub", {})
+    if j.get("owner"):
+        name = member_rx_name(h, j["owner"], j.get("former") or "")
+    else:
+        name = str(a.get("name", "")).strip()
+    if not ID_RE.match(name):
+        raise ValueError("stream name: lower case letters, digits, - or _")
     if not int(h.get("control_port", 0) or 0) or not int(h.get("rx_port", 0) or 0):
         raise ValueError("set the receivers' port and control port first")
     rxs = h.setdefault("receivers", [])
