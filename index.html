@@ -490,6 +490,9 @@ async function refresh() {
     if (st.data) drawData(st.data);
     drawHub(st.hub);
     drawJoins(st.hub);
+    rxLive = {};
+    for (const x of (st.hub && st.hub.streams) || []) if (x.rx) rxLive[x.name] = x.rx;
+    drawWifiStates();
     $("#cards").innerHTML = card(st.input, true) + st.outputs.map(o => card(o, false)).join("");
     for (const k of openLogs) loadLog(k);
     const sn = st.snmp || {};
@@ -764,21 +767,70 @@ function addWifi(i) {
   collect();
   const m = cfg.hub.receivers[i].manage = cfg.hub.receivers[i].manage || {};
   m.wifi = m.wifi || [];
-  if (m.wifi.length < 8) m.wifi.push({ssid: "", psk: ""});
+  if (m.wifi.length < 8) m.wifi.push({ssid: "", psk: "", _new: true});
   drawRxCfg();
 }
-function delWifi(i, j) {
+function delWifi(i, j, saved) {
   collect();
+  const w = cfg.hub.receivers[i].manage.wifi[j];
+  if (saved && !confirm(`Take ${w.ssid} off ${cfg.hub.receivers[i].name}? It is sent to the receiver at once.`)) return;
   cfg.hub.receivers[i].manage.wifi.splice(j, 1);
-  drawRxCfg();
+  if (saved) saveCfg(); else drawRxCfg();
+}
+// Apply: save the new network and switch the receiver to it now. If it
+// can't reach this hub from there, it comes back by itself in 3 minutes.
+function applyWifi(i, j) {
+  collect();
+  const r = cfg.hub.receivers[i], w = r.manage.wifi[j];
+  if (!w.ssid) { setMsg("Give the network a name", "err"); return; }
+  r.manage.wifi_use = {ssid: w.ssid, at: Math.floor(Date.now() / 1000)};
+  saveCfg();
+}
+function useWifi(i, ssid) {
+  if (!confirm(`Switch ${cfg.hub.receivers[i].name} to ${ssid} now? If it can't reach this hub from there, it comes back by itself within about 3 minutes.`)) return;
+  collect();
+  cfg.hub.receivers[i].manage.wifi_use = {ssid, at: Math.floor(Date.now() / 1000)};
+  saveCfg();
+}
+// What the receiver says it has, from its heartbeat (refreshed with the dashboard).
+let rxLive = {};
+function wifiState(r, w) {
+  const h = rxLive[r.name];
+  if (!h) return "receiver not heard";
+  if (!h.wifi) return "receiver can't report Wi-Fi yet";
+  if (h.wifi.now === w.ssid) return "✓ in use now";
+  if (h.wifi.have.includes(w.ssid)) return "✓ on the receiver";
+  return "sending…";
+}
+// Networks the receiver knows that weren't added here (the one set when its
+// card was written, say): names only, never passwords.
+function wifiOther(r, i) {
+  const h = rxLive[r.name], mine = ((r.manage && r.manage.wifi) || []).map(w => w.ssid);
+  if (!h || !h.wifi) return "";
+  return h.wifi.have.filter(n => !mine.includes(n)).map(n => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
+    <input readonly value="${esc(n)}" style="flex:1"><span class="hint" style="white-space:nowrap">${h.wifi.now === n ? "✓ in use now" : "✓ on the receiver"} · set up on the receiver itself</span>
+    ${h.wifi.now === n ? "" : `<button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Use now</button>`}</div>`).join("");
+}
+function drawWifiStates() {
+  if (!cfg || !cfg.hub) return;
+  cfg.hub.receivers.forEach((r, i) => {
+    const o = document.getElementById(`wifiother-${i}`), h = wifiOther(r, i);
+    if (o && o.dataset.h !== h) { o.innerHTML = h; o.dataset.h = h; }
+  });
+  cfg.hub.receivers.forEach((r, i) => ((r.manage && r.manage.wifi) || []).forEach((w, j) => {
+    const el = document.getElementById(`wifist-${i}-${j}`);
+    if (el) el.textContent = wifiState(r, w);
+  }));
 }
 function wifiRows(r, i) {
   const ws = (r.manage && r.manage.wifi) || [];
-  return `<div class="wide"><label>Wi-Fi networks, first preferred (Save sends them, passwords encrypted)</label>
-    ${ws.map((w, j) => `<div style="display:flex;gap:6px;margin:4px 0">
+  return `<div class="wide"><label>Wi-Fi networks, first preferred (Apply sends a new one at once, password encrypted)</label>
+    ${ws.map((w, j) => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
       <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)">
       <input data-w="${i}:${j}:psk" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
-      <button class="b" onclick="delWifi(${i},${j})">Remove</button></div>`).join("")}
+      ${w._new ? `<button class="b go" onclick="applyWifi(${i},${j})">Apply</button><button class="b" onclick="delWifi(${i},${j})">Cancel</button>`
+        : `<span class="hint" id="wifist-${i}-${j}" style="white-space:nowrap">${wifiState(r, w)}</span><button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" onclick="delWifi(${i},${j},true)">Remove</button>`}</div>`).join("")}
+    <div id="wifiother-${i}">${wifiOther(r, i)}</div>
     <button class="b" onclick="addWifi(${i})">+ Wi-Fi network</button>
     <div class="hint">The receiver keeps the network it was set up on as well, and joins whichever known one is in range. If it can't reach this hub for 3 minutes, it tries the next one in range, the last that worked first, so a wrong entry can't strand it. Needs Raspberry Pi OS Bookworm or later.</div></div>`;
 }
@@ -816,7 +868,8 @@ function setMsg(t, cls = "") { const m = $("#msg"); m.textContent = t; m.classNa
 async function saveCfg() {
   collect();
   try {
-    await api("/api/config", {method: "POST", body: JSON.stringify(cfg)});
+    await api("/api/config", {method: "POST", body: JSON.stringify(cfg, (k, v) => k === "_new" ? undefined : v)});
+    for (const r of cfg.hub.receivers) for (const w of (r.manage && r.manage.wifi) || []) delete w._new;
     // Receivers need the hub: saying "applied" while it's off would hide that
     // nothing is listening for them (BATC box, 22 Dec 2026).
     if (!cfg.hub.enabled && (cfg.hub.receivers.length || cfg.hub.control_port))

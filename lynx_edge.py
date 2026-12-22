@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.21.0"
+VERSION = "0.22.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1143,6 +1143,7 @@ class Hub(Supervised):
                        "site": p.get("rx_site", ""), "managers": p.get("rx_managers", 0),
                        "version": p.get("rx_ver", "")[4:], "tuner": p.get("rx_tun", "")[4:],
                        "net": p.get("rx_net", "")[4:], "quality": p.get("rx_quality", ""),
+                       "wifi": rx_wifi_view(p.get("rx_wifi", "")),
                        "manage": rx_manage_state(rx, p)} if rx else None,
                 "on_air": on_air, "in_kbps": round(self.in_kbps.get(n, 0.0), 1) if on_air else 0.0,
                 "max": (int(h.get("local_max", 0) or 0) if n == local else
@@ -1169,7 +1170,7 @@ class Hub(Supervised):
 # the hub from its control port. Versions are the time a change was saved,
 # so the newest change wins whichever side made it.
 RX_CFG_MAGIC, RX_UPD_MAGIC = "LYNXCFG1", "LYNXUPD1"
-RX_MANAGE_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency", "wifi")
+RX_MANAGE_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency", "wifi", "wifi_use")
 _rx_sent = {}            # name -> when settings were last sent
 _rx_update = {}          # name -> {"v", "ref", "until", "from_ver", "result"}
 
@@ -1190,7 +1191,20 @@ def rx_settings_body(rx: dict) -> dict:
         # hub key; the packet's signature covers them as well.
         body["wifi"] = [{"ssid": w["ssid"], **({"psk": _wifi_seal(rx["hub_key"], w["psk"])} if w.get("psk") else {})}
                         for w in m["wifi"]]
+    if isinstance(m.get("wifi_use"), dict) and rx.get("hub_key"):
+        # "Use this network now", once: it carries the time it was asked.
+        body["wifi_use"] = {"ssid": str(m["wifi_use"].get("ssid", ""))[:32], "at": int(m["wifi_use"].get("at", 0) or 0)}
     return body
+
+
+def rx_wifi_view(line: str):
+    """The receiver's "WIFI v now have,have" line: which networks it has."""
+    f = line.split()
+    if len(f) != 4 or f[0] != "WIFI":
+        return None
+    un = lambda t: "" if t == "-" else urllib.parse.unquote(t)
+    return {"v": int(f[1]) if f[1].isdigit() else None, "now": un(f[2]),
+            "have": [un(t) for t in f[3].split(",")] if f[3] != "-" else []}
 
 
 def _wifi_seal(key: str, psk: str) -> dict:
