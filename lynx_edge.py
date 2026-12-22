@@ -1194,6 +1194,14 @@ def write_hub_conf(h: dict) -> None:
         own = rx_own_port(h, rx)
         lines.append(f"receiver {rx['name']}" + (f" port {own}" if own else "") +
                      f" passphrase {rx['passphrase']} max {int(rx.get('max', 0) or 0)}")
+        # Where it is, for the list of receivers the hub gives viewers (Lynx on
+        # a satellite box). %-encoded, so the town is one word of the line.
+        m = rx.get("manage") or {}
+        town = urllib.parse.quote(str(m.get("name", "") or "")[:40], safe="")
+        loc = str(m.get("locator", "") or "").strip().upper()
+        place = (f" town {town}" if town and len(town) < 128 else "") + (f" locator {loc}" if LOC_RE.match(loc) else "")
+        if place:
+            lines.append(f"place {rx['name']}{place}")
     HUB_DIR.mkdir(exist_ok=True)
     tmp = HUB_CONF.with_suffix(".tmp")
     # Receivers' passphrases are in it: readable by this user only.

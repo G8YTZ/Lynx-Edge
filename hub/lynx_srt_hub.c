@@ -30,9 +30,24 @@
  *                           it on the shared port as read:rx-g4xyz. Nothing else
  *                           can publish to that stream. "port 9902" gives it a
  *                           port of its own instead, where any stream ID will do.
+ *   place rx-g4xyz town Crystal%20Palace locator JO01AK
+ *                           where a remote receiver is, %-encoded, for the
+ *                           receivers' list below
  *   control 9930            the receivers' heartbeat and settings (UDP), so a
  *                           Lynx receiver that manages one can reach it
  *                           through the hub: neither end can be called.
+ *
+ * The receivers' list: a viewer's connection with the stream ID
+ * "list:receivers" is sent JSON, one object per message, and no video:
+ *   {"v":1,"n":2}         how many receivers follow
+ *   {"name":"rx-g4xyz","town":"Crystal%20Palace","locator":"JO01AK",
+ *    "live":true,"rx":"438.013 G4XYZ"}
+ * "live": sending now, and not known to be without a signal; "rx": frequency
+ * and state from its last heartbeat, empty if that is old. The whole list is
+ * sent again every second, as nothing makes good a last packet lost, until
+ * the caller has them all and closes; the hub does after LIST_TTL seconds. Never an address
+ * or anything about its Wi-Fi: anyone who can watch can ask. It is SRT, whose
+ * handshake proves the caller's address, so it can't be bounced at others.
  *
  * Control port, plain UDP, one message per datagram. The first line says
  * what it is; the rest is passed on untouched:
@@ -62,6 +77,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -82,8 +98,13 @@
 #define FLT_LEN   400                  /* "FLT why": its tuner isn't working, %-encoded */
 #define PAYLOAD   1316                 /* 7 TS packets, the SRT live default */
 #define NAME_LEN  33
+#define TOWN_LEN  128                  /* %-encoded */
+#define LIST_TTL  5                    /* seconds a caller has to read the receivers' list */
+#define MAX_LISTS 16                   /* callers reading it at once, and from one address */
+#define LISTS_PER_IP 3
+#define LIST_ID   "list:receivers"
 
-enum { ROLE_READ = 1, ROLE_PUBLISH = 2 };
+enum { ROLE_READ = 1, ROLE_PUBLISH = 2, ROLE_LIST = 3 };
 
 typedef struct {
     int used;
@@ -93,6 +114,7 @@ typedef struct {
     int udp_fd;
     int publisher;                     /* conn index, or -1 */
     int rx;                            /* a remote receiver's stream: published only on its own port */
+    char town[TOWN_LEN], locator[8];   /* a remote receiver's, for the receivers' list */
     time_t last_data;
     uint64_t bytes_in;
 } Path;
@@ -246,9 +268,11 @@ static void close_conn(int c, const char *why)
         paths[k->path].publisher = -1;
     srt_epoll_remove_usock(eid, k->s);
     srt_close(k->s);
+    k->used = 0;
+    if (k->role == ROLE_LIST)
+        return;                        /* every Lynx asks every half hour: not worth a line */
     logf_("%s %s %s (%s)", k->addr, k->role == ROLE_PUBLISH ? "stopped publishing" : "left",
           k->path >= 0 ? paths[k->path].name : "?", why);
-    k->used = 0;
 }
 
 static void drop_path(int p)
@@ -269,6 +293,15 @@ static void open_control(int port, int *fdp, int *cfgp);
 static void open_rxport(int port, int shared_port);
 static int find_rx(const char *name);
 
+/* Printable, %-encoded text only: it goes into JSON as it is. */
+static int plain_text(const char *s)
+{
+    for (; *s; s++)
+        if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || strchr("%-_.~", *s)))
+            return 0;
+    return 1;
+}
+
 /* Read the config file. On a reload, streams that remain keep their viewers. */
 static int load_config(int first)
 {
@@ -278,6 +311,8 @@ static int load_config(int first)
         return -1;
     }
     struct { char name[NAME_LEN]; int max, udp, rx; } want[MAX_PATHS];
+    struct { char name[NAME_LEN], town[TOWN_LEN], locator[8]; } place[MAX_RX];
+    int n_place = 0;
     RxWant want_rx[MAX_RX];
     int n_want = 0, n_want_rx = 0;
     int port = 8890, latency = 500, maxv = 0, control = 0, rxport = 0, control_old = 0;
@@ -363,6 +398,18 @@ static int load_config(int first)
             want_rx[n_want_rx].port = rport;
             memcpy(want_rx[n_want_rx].pass, pass, strlen(pass) + 1);
             n_want_rx++;
+        } else if (!strcmp(tok[0], "place") && nt > 1 && n_place < MAX_RX && valid_name(tok[1])) {
+            memset(&place[n_place], 0, sizeof place[n_place]);
+            memcpy(place[n_place].name, tok[1], strlen(tok[1]) + 1);
+            for (int i = 2; i + 1 < nt; i += 2) {
+                if (!plain_text(tok[i + 1]))
+                    continue;
+                if (!strcmp(tok[i], "town") && strlen(tok[i + 1]) < TOWN_LEN)
+                    memcpy(place[n_place].town, tok[i + 1], strlen(tok[i + 1]) + 1);
+                else if (!strcmp(tok[i], "locator") && strlen(tok[i + 1]) < sizeof place[0].locator)
+                    memcpy(place[n_place].locator, tok[i + 1], strlen(tok[i + 1]) + 1);
+            }
+            n_place++;
         }
     }
     fclose(f);
@@ -405,6 +452,12 @@ static int load_config(int first)
         if (want[w].rx && !paths[p].rx && paths[p].publisher >= 0)
             close_conn(paths[p].publisher, "stream now taken from a receiver's own port");
         paths[p].rx = want[w].rx;
+        paths[p].town[0] = paths[p].locator[0] = 0;
+        for (int i = 0; i < n_place; i++)
+            if (!strcmp(place[i].name, paths[p].name)) {
+                memcpy(paths[p].town, place[i].town, TOWN_LEN);
+                memcpy(paths[p].locator, place[i].locator, sizeof paths[p].locator);
+            }
         if (paths[p].udp_port != want[w].udp) {
             if (paths[p].udp_fd >= 0) {
                 srt_epoll_remove_ssock(eid, paths[p].udp_fd);
@@ -609,6 +662,67 @@ static void addr_str(const struct sockaddr *sa, char *out, size_t n)
         snprintf(out, n, "?");
 }
 
+/* ------------------------------------------------------------ the receivers' list */
+
+/* Capped, so asking for the list can't use up the viewers' places. */
+static int lists_full(uint32_t ip)
+{
+    int n = 0, same = 0;
+    for (int c = 0; c < MAX_CONNS; c++)
+        if (conns[c].used && conns[c].role == ROLE_LIST) {
+            n++;
+            same += conns[c].ip == ip;
+        }
+    return n >= MAX_LISTS || same >= LISTS_PER_IP;
+}
+
+/* Its last heartbeat, if heard lately, without the "RX1 ": "438.013 G4XYZ",
+ * "438.013 LOCKED", "438.013 search". */
+static const char *rx_now(const Path *p, time_t now)
+{
+    int r = find_rx(p->name);
+    if (r < 0 || !rxs[r].ctl_seen || now - rxs[r].ctl_seen > 30 || strncmp(rxs[r].rx_line, "RX1 ", 4))
+        return "";
+    return rxs[r].rx_line + 4;
+}
+
+/* Sending, unless its heartbeat says there is no lock behind it, or that
+ * its tuner isn't working. */
+static int rx_live(const Path *p, const char *rx, time_t now)
+{
+    int r = find_rx(p->name);
+    if (p->publisher < 0 || !p->last_data || now - p->last_data > 3)
+        return 0;
+    if (*rx && r >= 0 && rxs[r].flt_line[0])
+        return 0;
+    const char *w = strchr(rx, ' ');
+    if (!w)
+        return 1;                      /* no heartbeat to say otherwise */
+    char word[16] = "";
+    sscanf(w, " %15s", word);
+    return strcasecmp(word, "search") && strcasecmp(word, "lost") && strcasecmp(word, "header");
+}
+
+static void send_list(SRTSOCKET s)
+{
+    char out[PAYLOAD];
+    int n = 0;
+    time_t now = time(NULL);
+    for (int p = 0; p < MAX_PATHS; p++)
+        n += paths[p].used && paths[p].rx;
+    int len = snprintf(out, sizeof out, "{\"v\":1,\"n\":%d}", n);
+    srt_sendmsg2(s, out, len, NULL);
+    for (int p = 0; p < MAX_PATHS; p++) {
+        if (!paths[p].used || !paths[p].rx)
+            continue;
+        const char *rx = rx_now(&paths[p], now);
+        len = snprintf(out, sizeof out, "{\"name\":\"%s\",\"town\":\"%s\",\"locator\":\"%s\",\"live\":%s,\"rx\":\"%s\"}",
+                       paths[p].name, paths[p].town, paths[p].locator,
+                       rx_live(&paths[p], rx, now) ? "true" : "false", rx);
+        srt_sendmsg2(s, out, len, NULL);
+    }
+}
+
 /* Runs on SRT's thread, before the handshake completes: refuse early, with a reason. */
 static int on_listen(void *opaq, SRTSOCKET ns, int hsv, const struct sockaddr *peer, const char *sid)
 {
@@ -618,6 +732,13 @@ static int on_listen(void *opaq, SRTSOCKET ns, int hsv, const struct sockaddr *p
     char name[NAME_LEN], who[64];
     addr_str(peer, who, sizeof who);
     pthread_mutex_lock(&mu);
+    if (sid && !strcmp(sid, LIST_ID)) {
+        rc = blocked(ip_of(peer)) ? SRT_REJX_FORBIDDEN : lists_full(ip_of(peer)) ? SRT_REJX_OVERLOAD : 0;
+        pthread_mutex_unlock(&mu);
+        if (rc)
+            srt_setrejectreason(ns, rc);
+        return rc ? -1 : 0;
+    }
     rc = parse_streamid(sid, &role, name);
     int p = rc ? -1 : find_path(name);
     if (!rc && p < 0)
@@ -697,12 +818,17 @@ static void accept_one(SRTSOCKET from, int rx)
         int sl = sizeof sid - 1;
         srt_getsockflag(s, SRTO_STREAMID, sid, &sl);
         sid[sl > 0 ? sl : 0] = 0;
-        p = parse_streamid(sid, &role, name) ? -1 : find_path(name);
+        if (!strcmp(sid, LIST_ID)) {
+            role = ROLE_LIST;
+            p = -1;
+        } else
+            p = parse_streamid(sid, &role, name) ? -1 : find_path(name);
     }
     int c;
     for (c = 0; c < MAX_CONNS && conns[c].used; c++)
         ;
-    if (p < 0 || c == MAX_CONNS) {
+    if ((p < 0 && role != ROLE_LIST) || c == MAX_CONNS ||
+        (role == ROLE_LIST && lists_full(ip_of((struct sockaddr *)&sa)))) {   /* several at once can pass on_listen */
         srt_close(s);
         return;
     }
@@ -728,6 +854,8 @@ static void accept_one(SRTSOCKET from, int rx)
         paths[p].publisher = c;
         paths[p].last_data = time(NULL);
     }
+    if (role == ROLE_LIST)
+        return;                        /* the once-a-second round sends it */
     logf_("%s %s %s", k->addr, role == ROLE_PUBLISH ? "publishing to" : "watching", paths[p].name);
 }
 
@@ -1479,6 +1607,12 @@ int main(int argc, char **argv)
                     SRT_SOCKSTATUS st = srt_getsockstate(conns[c].s);
                     if (st == SRTS_BROKEN || st == SRTS_CLOSED || st == SRTS_NONEXIST)
                         close_conn(c, "disconnected");
+                    else if (conns[c].role == ROLE_LIST) {
+                        if (now - conns[c].since > LIST_TTL)
+                            close_conn(c, "list sent");
+                        else
+                            send_list(conns[c].s);
+                    }
                 }
             stats();
         }
