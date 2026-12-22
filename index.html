@@ -70,12 +70,20 @@
   .badge.live { background: var(--live); color: #04210f; } .badge.waiting { background: var(--wait); color: #2a1900; }
   .badge.retrying { background: var(--bad); }
   .wrow { display: grid; grid-template-columns: 128px minmax(150px, 1fr) minmax(150px, 1fr) auto; gap: 6px; align-items: center; margin: 6px 0 0; }
-  .rxsum { display: grid; grid-template-columns: 16px minmax(90px, .9fr) minmax(80px, .8fr) 128px 128px minmax(200px, 1.7fr) minmax(120px, 1fr) minmax(110px, 1fr) minmax(90px, .8fr);
-    gap: 10px; align-items: center; padding: 10px 6px; border-top: 1px solid var(--line); cursor: pointer; }
+  .rxsum { padding: 10px 6px; border-top: 1px solid var(--line); cursor: pointer; }
+  .rxl1 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+  .rxl1 .chev { width: 12px; flex: none; }
+  .rxl1 .rxname { font-size: 16px; }
+  .rxwho { color: var(--muted); font-size: 14px; }
+  .rxbadges { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+  .rxl2 { display: flex; flex-wrap: wrap; gap: 2px 26px; margin: 4px 0 0 24px; color: var(--muted); font-size: 14px; }
   .rxsum:hover { background: rgba(255,255,255,.03); }
-  .rxsum .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .rxdetail { margin: 4px 0 14px 22px; }
-  @media (max-width: 760px) { .rxsum { grid-template-columns: 16px 1fr 128px; } .rxsum .hint, .rxsum .tbadge { display: none; } }
+  @media (max-width: 760px) {
+    .rxwho { flex-basis: 100%; margin-left: 24px; }
+    .rxbadges { margin-left: 24px; flex-wrap: nowrap; }
+    .rxbadges .badge.wbadge { width: auto; min-width: 96px; }
+    .rxl2 { flex-direction: column; } }
   .badge.tuner { background: #3a4a63; }
   .rxfig { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 14px; margin: 2px 0 6px; }
   .rxfig div { font-size: 13px; color: var(--muted); } .rxfig b { color: var(--text); font-weight: 600; }
@@ -949,18 +957,25 @@ function rxRecDetail(r) {
   return `<div class="hint" style="margin-bottom:2px">Reception now${TUNER_NAMES[rc.kind] ? " (" + TUNER_NAMES[rc.kind] + ")" : ""}:</div><div class="rxfig">${f.join("")}</div>`;
 }
 function rxSummary(r, i) {
+  // Two lines (Justin, 22 Dec 2026: "does not quite fit"): who and where,
+  // with the badges; then what it's receiving, its tuning, Wi-Fi and
+  // software. Nothing is cut off: the second line wraps instead.
   const h = rxLive[r.name], m = r.manage || {}, heard = h && h.heard_s >= 0 && h.heard_s <= 30;
   const air = rxAir[r.name];
   const st = !h ? ["", "not heard"] : air ? ["live", "on air"] : heard ? ["waiting", "no signal"] : ["retrying", "no heartbeat"];
   const wf = h && h.wifi && !h.wifi.stale_s ? h.wifi : null;
-  return `<span class="chev">${rxOpen.has(i) ? "▾" : "▸"}</span><b>${esc(r.name || "(new)")}</b>` +
-    `<span class="hint">${esc([r.owner, m.name, m.locator].filter(Boolean).join(" · ") || r.label || "")}</span>` +
-    `<span class="badge ${st[0]} wbadge">${st[1]}</span>` +
-    `<span class="badge tuner wbadge tbadge"${rxTuner(r) ? "" : ' style="visibility:hidden"'}>${rxTuner(r) ? TUNER_NAMES[rxTuner(r)] : "-"}</span>` +
-    `<span class="hint">${rxRecLine(rxReception(r))}</span>` +
-    `<span class="hint">${m.freq_khz ? `${(m.freq_khz / 1000).toFixed(3)} MHz · ${srText(rxTuner(r), m.sr)}` : r.hub_key ? "tuning not set" : "not managed here"}</span>` +
-    `<span class="hint">${wf && wf.now ? `Wi-Fi ${esc(wf.now)}${wf.seen && wf.seen[wf.now] != null ? ` ${wf.seen[wf.now]} dBm` : ""}` : ""}</span>` +
-    `<span class="hint">${h && rxRunning(h) ? "version " + esc(rxRunning(h)) + (h.latest && h.latest.sha && h.latest.sha !== rxRunning(h) ? " (newer: " + esc(h.latest.sha) + ")" : "") : ""}</span>`;
+  const tk = rxTuner(r);
+  const bits = [
+    rxRecLine(rxReception(r)),
+    m.freq_khz ? `${(m.freq_khz / 1000).toFixed(3)} MHz · ${srText(tk, m.sr)}` : r.hub_key ? "tuning not set" : "not managed here",
+    wf && wf.now ? `Wi-Fi ${esc(wf.now)}${wf.seen && wf.seen[wf.now] != null ? ` ${wf.seen[wf.now]} dBm` : ""}` : "",
+    h && rxRunning(h) ? "version " + esc(rxRunning(h)) + (h.latest && h.latest.sha && h.latest.sha !== rxRunning(h) ? " (newer: " + esc(h.latest.sha) + ")" : "") : "",
+  ].filter(Boolean);
+  return `<div class="rxl1"><span class="chev">${rxOpen.has(i) ? "▾" : "▸"}</span><b class="rxname">${esc(r.name || "(new)")}</b>` +
+    `<span class="rxwho">${esc([r.owner, m.name, m.locator].filter(Boolean).join(" · ") || r.label || "")}</span>` +
+    `<span class="rxbadges"><span class="badge ${st[0]} wbadge">${st[1]}</span>` +
+    (tk ? `<span class="badge tuner wbadge">${TUNER_NAMES[tk]}</span>` : "") + `</span></div>` +
+    `<div class="rxl2">${bits.map(b => `<span>${b}</span>`).join("")}</div>`;
 }
 function rxPortOf(r) { return r.port && r.port !== cfg.hub.rx_port ? r.port : cfg.hub.rx_port; }
 function rxConf(r) {
