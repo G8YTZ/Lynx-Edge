@@ -698,7 +698,7 @@ async function refresh() {
     const tsTxt = st.tsduck === false ? ` · <span style="color:#f59e0b">TSDuck not found: SRT copies are repackaged (one programme, no EPG). Run the installer.</span>` : "";
     const sr = st.srt;
     const srtTxt = !sr ? "" : sr.fixed === false
-      ? ` · <span style="color:#f59e0b">The hub uses ${esc(sr.in_use)}, which has known security flaws: ${sr.building ? `SRT ${esc(sr.pinned)} is being built (a few minutes), then Restart public viewing.` : sr.restart_to_use ? `SRT ${esc(sr.pinned)} is ready: Restart public viewing to use it.` : esc(sr.error || "")}</span>`
+      ? ` · <span style="color:#f59e0b">The hub uses ${esc(sr.in_use)}, which has known security flaws: ${sr.building ? `SRT ${esc(sr.pinned)} is being built (a few minutes); the hub then restarts on it by itself.` : sr.restart_to_use ? `SRT ${esc(sr.pinned)} is ready: Restart public viewing to use it.` : esc(sr.error || "")}</span>`
       : sr.in_use ? ` · <span title="the SRT library the hub is built against">${esc(sr.in_use)}</span>` : "";
     const openTxt = st.page_open ? ` · <span style="color:#f59e0b">This page answers other machines with no password, and holds receivers' keys: in Config, set a page password or "This machine only".</span>` : "";
     const bufTxt = st.udp_buffer_low ? ` · <span style="color:#f59e0b">UDP buffers too small: packets can be lost (glitches). Run the installer again, or: echo net.core.rmem_max=16777216 | sudo tee /etc/sysctl.d/90-lynx-edge.conf && sudo sysctl --system, then restart Lynx-Edge.</span>` : "";
