@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.31.3"
+VERSION = "0.31.4"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -125,6 +125,10 @@ def check_join_code(old: dict, new: dict) -> None:
     jc = str(new.get("join_code", "") or "").strip()
     if jc and jc != str(old.get("join_code", "") or "").strip() and not read_join_code(jc):
         raise ValueError("Enigma code: press New code to make one (it carries this hub's address)")
+    pip = str(new.get("public_ip", "") or "").strip()
+    if pip and not_public(pip):
+        raise ValueError(f"Public address for Enigma codes: {pip} is {not_public(pip)}; give this hub's public IPv4 address")
+    new["public_ip"] = pip
     had = {norm_join_code(e.get("code")) for e in old.get("member_codes") or []}
     seen = set()
     for e in new.get("member_codes") or []:
@@ -133,6 +137,8 @@ def check_join_code(old: dict, new: dict) -> None:
             raise ValueError(f"Enigma codes: '{call}' isn't a callsign")
         if code not in had and not read_join_code(code):
             raise ValueError(f"Enigma code for {call}: press Issue code to make one")
+        if code not in had and not_public(read_join_code(code)[0]):
+            raise ValueError(f"Enigma code for {call} points at a private address: issue it again")
         if code in seen:
             raise ValueError(f"Enigma codes: {call}'s code is listed twice")
         seen.add(code)
@@ -2968,19 +2974,86 @@ def api_rx_update(name: str, ref: str = "remote-rx-hub"):
 
 @app.post("/api/hub/join_code")
 def api_new_join_code(a: dict = Body(default={})):
-    """A new members' joining code, for this hub's public name (looked up to
-    its IPv4 address now) and control port. Not saved until Save."""
+    """A new members' joining code, for this hub's public IPv4 address and
+    control port. Not saved until Save.
+
+    The address is the one set on the page (hub.public_ip), else this hub's
+    public name looked up from OUTSIDE, at public DNS servers. Never the
+    box's own lookup: inside BATC's container that gave 10.0.3.1, a
+    private address no receiver can reach (Justin's first real test, 22 Dec
+    2026). A code is never made for a private, loopback or other
+    non-public address."""
     host = str(a.get("host", "") or "").strip()
     port = int(a.get("port", 0) or 0)
-    if not host or not HOST_RE.match(host):
-        raise HTTPException(400, "set this hub's public name first: the code carries its address")
+    ip = str(a.get("ip", "") or "").strip()
     if not 0 < port < 65536:
         raise HTTPException(400, "set the control port first")
-    try:
-        ip = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_DGRAM)[0][4][0]
-    except (OSError, IndexError) as e:
-        raise HTTPException(400, f"can't find {host}'s address: {e}")
+    if not ip:
+        if not host or not HOST_RE.match(host):
+            raise HTTPException(400, "set this hub's public address (or public name) first: the code carries it")
+        ip = public_ipv4(host)
+        if not ip:
+            raise HTTPException(400, f"couldn't look {host} up at a public DNS server from here: "
+                                     "type this hub's public IPv4 address in 'Public address for Enigma codes'")
+    why = not_public(ip)
+    if why:
+        raise HTTPException(400, f"{ip} is {why}: receivers out on the internet can't reach it. "
+                                 "Put this hub's public IPv4 address in 'Public address for Enigma codes'")
     return {"code": make_join_code(ip, port), "ip": ip, "port": port}
+
+
+def not_public(ip: str) -> str:
+    """"" if ip is a public IPv4 address, else what it is instead."""
+    try:
+        a = ipaddress.IPv4Address(ip)
+    except ValueError:
+        return "not an IPv4 address"
+    for test, what in ((a.is_loopback, "a loopback address"), (a.is_private, "a private address"),
+                       (a.is_link_local, "a link-local address"), (a.is_multicast, "a multicast address"),
+                       (a.is_reserved or a.is_unspecified, "a reserved address"),
+                       (a in ipaddress.IPv4Network("100.64.0.0/10"), "a carrier-NAT address")):
+        if test:
+            return what
+    return ""
+
+
+def public_ipv4(host: str) -> str:
+    """host's IPv4 address as the internet sees it: asked of public DNS
+    servers directly (a plain DNS query over UDP), not of this box's own
+    resolver, which a container may answer with an inside address. The
+    first public answer, or ""."""
+    try:
+        ipaddress.IPv4Address(host)
+        return host
+    except ValueError:
+        pass
+    qid = secrets.token_bytes(2)
+    q = qid + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00" + \
+        b"".join(bytes([len(l)]) + l.encode() for l in host.strip(".").split(".")) + b"\x00\x00\x01\x00\x01"
+    for server in ("1.1.1.1", "8.8.8.8", "9.9.9.9"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+                so.settimeout(3)
+                so.sendto(q, (server, 53))
+                r = so.recv(1500)
+        except OSError:
+            continue
+        if r[:2] != qid or len(r) < 12:
+            continue
+        n_ans = int.from_bytes(r[6:8], "big")
+        k = 12 + len(q) - 12 - 0          # past the question we sent
+        for _ in range(n_ans):
+            if k >= len(r):
+                break
+            k += 2 if r[k] & 0xC0 == 0xC0 else (r.index(b"\x00", k) + 1 - k)
+            typ, cls, rdlen = int.from_bytes(r[k:k + 2], "big"), int.from_bytes(r[k + 2:k + 4], "big"), int.from_bytes(r[k + 8:k + 10], "big")
+            data = r[k + 10:k + 10 + rdlen]
+            k += 10 + rdlen
+            if typ == 1 and cls == 1 and rdlen == 4:
+                ip = socket.inet_ntoa(data)
+                if not not_public(ip):
+                    return ip
+    return ""
 
 
 @app.post("/api/hub/join/{jid}/{action}")

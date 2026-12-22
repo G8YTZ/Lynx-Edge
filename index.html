@@ -241,11 +241,13 @@
           <button class="b" onclick="addRx()">+ Receiver</button></div>
         <div class="grid" style="margin-bottom:10px">
           <div><label>New receivers may ask to join<select data-k="hub.join_open" data-bool="1"><option value="true">Yes, with a member's Enigma code</option><option value="false">No, nobody new</option></select></label></div>
+          <div><label>Public address for Enigma codes (IPv4)<input data-k="hub.public_ip" id="pubIp" placeholder="blank: look the public name up outside"></label></div>
+          <div class="wide hint">The address receivers out on the internet reach this hub at. Blank looks the public name up at public DNS servers, not this box's own (inside a container that can give a private address).</div>
           <div class="wide"><h3 style="margin:6px 0">Enigma codes: one per member</h3>
             <div id="codeList"></div>
             <div style="display:flex;gap:6px;align-items:end;margin-top:6px"><label style="max-width:180px">Member's callsign<input id="codeCall" placeholder="e.g. G4XYZ" style="text-transform:uppercase"></label>
               <button class="b" style="white-space:nowrap" onclick="issueCode()">Issue code</button></div></div>
-          <div class="wide hint" id="joinCodeNote">Send each member their own code yourself: they type it on the receiver's set-up page, or after the join command, and can use it for each receiver they have. The hub knows whose receiver it is from the code, so the owner's callsign is filled in at Approve and fixed. A code carries this hub's address (its public name, looked up now, and the control port), so no image or published file has to; any request without a valid code is ignored and never shows here. Cancel (then Save) stops new requests with that code only; receivers already approved, and their asking again by themselves, aren't affected. Issue new codes if this hub's address or control port changes. <b id="joinDropped"></b></div>
+          <div class="wide hint" id="joinCodeNote">Send each member their own code yourself: they type it on the receiver's set-up page, or after the join command, and can use it for each receiver they have. The hub knows whose receiver it is from the code, so the owner's callsign is filled in at Approve and fixed. A code carries this hub's public address (above) and control port, so no image or published file has to; any request without a valid code is ignored and never shows here. Cancel (then Save) stops new requests with that code only; receivers already approved, and their asking again by themselves, aren't affected. Issue new codes if this hub's address or control port changes. <b id="joinDropped"></b></div>
         </div>
         <div class="grid" style="margin-bottom:10px"><div><label>Receivers' port (UDP)<input data-k="hub.rx_port" type="number" min="0" max="65535"></label></div>
           <div><label>Control port (UDP, 0 = off)<input data-k="hub.control_port" type="number" min="0" max="65535"></label></div>
@@ -544,12 +546,37 @@ async function joinAct(id, action) {
   } catch (e) { alertMsg(e.message); }
   setTimeout(refresh, 400);
 }
+// Where an Enigma code sends receivers: [ip, port], or null if it isn't one.
+function codeTarget(code) {
+  const c = String(code || "").replace(/[\s-]/g, "").toUpperCase();
+  if (c.length !== 35 || !/^[A-Z]+$/.test(c)) return null;
+  let n = 0n;
+  for (const ch of c) n = n * 26n + BigInt(ch.charCodeAt(0) - 65);
+  const b = [];
+  for (let k = 0; k < 20; k++) { b.unshift(Number(n & 255n)); n >>= 8n; }
+  return [b.slice(1, 5).join("."), b[5] * 256 + b[6]];
+}
+function privateIp(ip) {
+  const [a, b] = ip.split(".").map(Number);
+  return a === 10 || a === 127 || a === 0 || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168) ||
+    (a === 169 && b === 254) || (a === 100 && b >= 64 && b < 128) || a >= 224;
+}
+function codeWarning(code) {
+  const t = codeTarget(code);
+  if (!t) return "";
+  const want = (cfg.hub.public_ip || "").trim(), port = +cfg.hub.control_port;
+  if (privateIp(t[0])) return `points at ${t[0]}, a private address no receiver can reach: Cancel it and issue a new one`;
+  if (want && t[0] !== want) return `points at ${t[0]}, not this hub's public address ${want}: issue a new one`;
+  if (port && t[1] !== port) return `points at control port ${t[1]}, not ${port}: issue a new one`;
+  return "";
+}
 function drawCodes() {
   const el = document.getElementById("codeList"); if (!el || !cfg) return;
   const rows = (cfg.hub.member_codes || []).map((e, i) => `<div style="display:flex;gap:6px;align-items:center;margin:4px 0">
       <b style="min-width:90px">${esc(e.call)}</b><input readonly value="${esc(e.code)}" style="font-family:ui-monospace,monospace;letter-spacing:1px">
       <button class="b" onclick="copyUrl(this)">Copy</button><button class="b" onclick="cancelCode(${i})">Cancel</button>
-      <span class="hint" style="white-space:nowrap">${e.at ? "issued " + new Date(e.at * 1000).toLocaleDateString() : ""}</span></div>`);
+      <span class="hint" style="white-space:nowrap">${e.at ? "issued " + new Date(e.at * 1000).toLocaleDateString() : ""}</span></div>` +
+      (codeWarning(e.code) ? `<div class="hint" style="color:var(--bad);font-weight:700;margin:0 0 6px 96px">Not usable: ${esc(codeWarning(e.code))}.</div>` : ""));
   if (cfg.hub.join_code) rows.push(`<div style="display:flex;gap:6px;align-items:center;margin:4px 0">
       <b style="min-width:90px">Anyone</b><input readonly value="${esc(cfg.hub.join_code)}" style="font-family:ui-monospace,monospace;letter-spacing:1px">
       <button class="b" onclick="copyUrl(this)">Copy</button><button class="b" onclick="cancelCode(-1)">Cancel</button>
@@ -563,10 +590,11 @@ async function issueCode() {
   const list = cfg.hub.member_codes = cfg.hub.member_codes || [];
   if (list.some(e => e.call === call) && !confirm(`${call} already has a code. Issue another as well? (Cancel the old one if it got out.)`)) return;
   try {
-    const r = await api("/api/hub/join_code", {method: "POST", body: JSON.stringify({host: cfg.hub.public_host, port: cfg.hub.control_port})});
+    const r = await api("/api/hub/join_code", {method: "POST", body: JSON.stringify({host: cfg.hub.public_host, ip: cfg.hub.public_ip || "", port: cfg.hub.control_port})});
     list.push({call, code: r.code, at: Math.floor(Date.now() / 1000)});
     $("#codeCall").value = ""; drawCodes();
-    setMsg(`Enigma code for ${call}, pointing at ${cfg.hub.public_host} (${r.ip}) port ${r.port}: Save to use it`, "ok");
+    if (!cfg.hub.public_ip) { cfg.hub.public_ip = r.ip; const pi = document.getElementById("pubIp"); if (pi) pi.value = r.ip; }
+    setMsg(`Enigma code for ${call}, pointing at ${r.ip} port ${r.port}: Save to use it`, "ok");
   } catch (e) { setMsg(e.message, "err"); }
 }
 function cancelCode(i) {
@@ -746,7 +774,7 @@ async function loadCfg() {
   cfg = await api("/api/config");
   cfg.snmp = Object.assign({enabled: false, port: 161, community: "public"}, cfg.snmp || {});
   cfg.hub = Object.assign({enabled: false, port: 8890, latency_ms: 500, max_viewers: 20, public_host: "",
-    local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, join_open: true, join_code: "", member_codes: [], rx_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
+    local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, join_open: true, join_code: "", member_codes: [], public_ip: "", rx_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
   $("#hubStreams").value = cfg.hub.streams.map(x => x.max ? `${x.name}:${x.max}` : x.name).join(", ");
   $("#hubAllow").value = cfg.hub.publish_allow.join(", ");
   $("#hubAlt").value = (cfg.hub.alt_hosts || []).join(", ");
@@ -1012,6 +1040,7 @@ function rxHint(r) {
     (cfg.hub.enabled ? "" : ` · <b style="color:var(--wait)">Public viewing is Off: nothing is listening for it yet</b>`);
 }
 // Keep each row's addresses in step with what's typed, before any save.
+document.addEventListener("input", e => { if (e.target.id === "pubIp") { cfg.hub.public_ip = e.target.value.trim(); drawCodes(); } });
 document.addEventListener("input", e => {
   if (!e.target.closest || !e.target.closest("#rxCfg, #pvCfgGrid")) return;
   collectRx();
