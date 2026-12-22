@@ -798,9 +798,22 @@ function wifiState(r, w) {
   const h = rxLive[r.name];
   if (!h) return "receiver not heard";
   if (!h.wifi) return "receiver can't report Wi-Fi yet";
-  if (h.wifi.now === w.ssid) return "✓ in use now";
-  if (h.wifi.have.includes(w.ssid)) return "✓ on the receiver";
-  return "sending…";
+  return wifiWords(h.wifi, w.ssid, h.wifi.have.includes(w.ssid) ? "on the receiver" : "sending…");
+}
+function wifiWords(wf, ssid, known) {
+  const now = wf.now === ssid, sig = wf.seen ? wf.seen[ssid] : undefined;
+  const range = wf.seen == null ? "" : sig == null ? " · not in range" : ` · in range, ${sig} dBm`;
+  return (now ? "✓ in use now" : known === "sending…" ? known : "✓ " + known) + range;
+}
+function prefBox(i, ssid) {
+  const m = cfg.hub.receivers[i].manage || {};
+  return `<label title="Preferred: joined first at start-up" style="display:flex;align-items:center;gap:4px;text-transform:none;font-size:13px;white-space:nowrap;margin:0">
+    <input type="checkbox" style="width:auto;margin:0" ${m.wifi_pref === ssid ? "checked" : ""} onchange="prefWifi(${i},this.checked?'${esc(ssid).replace(/'/g, "\\'")}':'')"> preferred</label>`;
+}
+function prefWifi(i, ssid) {
+  collect();
+  cfg.hub.receivers[i].manage.wifi_pref = ssid;
+  saveCfg();
 }
 // Networks the receiver knows that weren't added here (the one set when its
 // card was written, say): names only, never passwords.
@@ -808,7 +821,7 @@ function wifiOther(r, i) {
   const h = rxLive[r.name], mine = ((r.manage && r.manage.wifi) || []).map(w => w.ssid);
   if (!h || !h.wifi) return "";
   return h.wifi.have.filter(n => !mine.includes(n)).map(n => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
-    <input readonly value="${esc(n)}" style="flex:1"><span class="hint" style="white-space:nowrap">${h.wifi.now === n ? "✓ in use now" : "✓ on the receiver"} · set up on the receiver itself</span>
+    <input readonly value="${esc(n)}" style="flex:1"><span class="hint" style="white-space:nowrap">${wifiWords(h.wifi, n, "on the receiver")} · set up on the receiver itself</span>${prefBox(i, n)}
     ${h.wifi.now === n ? "" : `<button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Use now</button>`}</div>`).join("");
 }
 function drawWifiStates() {
@@ -824,12 +837,12 @@ function drawWifiStates() {
 }
 function wifiRows(r, i) {
   const ws = (r.manage && r.manage.wifi) || [];
-  return `<div class="wide"><label>Wi-Fi networks, first preferred (Apply sends a new one at once, password encrypted)</label>
+  return `<div class="wide"><label>Wi-Fi networks (tick the preferred one; Apply sends a new one at once, password encrypted)</label>
     ${ws.map((w, j) => `<div style="display:flex;gap:6px;margin:4px 0;align-items:center">
       <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)">
       <input data-w="${i}:${j}:psk" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
       ${w._new ? `<button class="b go" onclick="applyWifi(${i},${j})">Apply</button><button class="b" onclick="delWifi(${i},${j})">Cancel</button>`
-        : `<span class="hint" id="wifist-${i}-${j}" style="white-space:nowrap">${wifiState(r, w)}</span><button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" onclick="delWifi(${i},${j},true)">Remove</button>`}</div>`).join("")}
+        : `<span class="hint" id="wifist-${i}-${j}" style="white-space:nowrap">${wifiState(r, w)}</span>${prefBox(i, w.ssid)}<button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" onclick="delWifi(${i},${j},true)">Remove</button>`}</div>`).join("")}
     <div id="wifiother-${i}">${wifiOther(r, i)}</div>
     <button class="b" onclick="addWifi(${i})">+ Wi-Fi network</button>
     <div class="hint">The receiver keeps the network it was set up on as well, and joins whichever known one is in range. If it can't reach this hub for 3 minutes, it tries the next one in range, the last that worked first, so a wrong entry can't strand it. Needs Raspberry Pi OS Bookworm or later.</div></div>`;

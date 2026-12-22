@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.22.0"
+VERSION = "0.23.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1170,7 +1170,7 @@ class Hub(Supervised):
 # the hub from its control port. Versions are the time a change was saved,
 # so the newest change wins whichever side made it.
 RX_CFG_MAGIC, RX_UPD_MAGIC = "LYNXCFG1", "LYNXUPD1"
-RX_MANAGE_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency", "wifi", "wifi_use")
+RX_MANAGE_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency", "wifi", "wifi_use", "wifi_pref")
 _rx_sent = {}            # name -> when settings were last sent
 _rx_update = {}          # name -> {"v", "ref", "until", "from_ver", "result"}
 
@@ -1191,6 +1191,8 @@ def rx_settings_body(rx: dict) -> dict:
         # hub key; the packet's signature covers them as well.
         body["wifi"] = [{"ssid": w["ssid"], **({"psk": _wifi_seal(rx["hub_key"], w["psk"])} if w.get("psk") else {})}
                         for w in m["wifi"]]
+    if isinstance(m.get("wifi_pref"), str) and rx.get("hub_key"):
+        body["wifi_pref"] = m["wifi_pref"][:32]      # "" for none
     if isinstance(m.get("wifi_use"), dict) and rx.get("hub_key"):
         # "Use this network now", once: it carries the time it was asked.
         body["wifi_use"] = {"ssid": str(m["wifi_use"].get("ssid", ""))[:32], "at": int(m["wifi_use"].get("at", 0) or 0)}
@@ -1200,11 +1202,18 @@ def rx_settings_body(rx: dict) -> dict:
 def rx_wifi_view(line: str):
     """The receiver's "WIFI v now have,have" line: which networks it has."""
     f = line.split()
-    if len(f) != 4 or f[0] != "WIFI":
+    if len(f) < 4 or f[0] != "WIFI":
         return None
     un = lambda t: "" if t == "-" else urllib.parse.unquote(t)
+    seen = {}
+    if len(f) > 5 and f[5] != "-":
+        for t in f[5].split(","):
+            k, _, v = t.rpartition(":")
+            if k and v.lstrip("-").isdigit():
+                seen[un(k)] = int(v)
     return {"v": int(f[1]) if f[1].isdigit() else None, "now": un(f[2]),
-            "have": [un(t) for t in f[3].split(",")] if f[3] != "-" else []}
+            "have": [un(t) for t in f[3].split(",")] if f[3] != "-" else [],
+            "pref": un(f[4]) if len(f) > 4 else None, "seen": seen if len(f) > 5 else None}
 
 
 def _wifi_seal(key: str, psk: str) -> dict:
