@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.23.1"
+VERSION = "0.24.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1225,6 +1225,43 @@ def _wifi_seal(key: str, psk: str) -> dict:
     return {"n": nonce.hex(), "ct": bytes(a ^ b for a, b in zip(plain, stream)).hex()}
 
 
+RETIRED_KEY_DAYS = 365
+
+
+def keep_old_keys(old: dict, new: dict) -> None:
+    """No one-way streets (Justin, 22 Dec 2026): a receiver still holding a
+    hub key this page has replaced must be able to prove itself and be let
+    back in. A replaced key stays with its receiver (prev_hub_keys); the key
+    of a deleted receiver is kept a year (retired_keys), so it can still be
+    approved back from the dashboard."""
+    now = int(time.time())
+    before = {r.get("name"): r for r in old.get("receivers", [])}
+    current = {r.get("hub_key") for r in new.get("receivers", []) if r.get("hub_key")}
+    for rx in new.get("receivers", []):
+        o = before.get(rx.get("name")) or {}
+        prev = [k for k in (rx.get("prev_hub_keys") or o.get("prev_hub_keys") or []) if k]
+        if o.get("hub_key") and o["hub_key"] != rx.get("hub_key"):
+            prev.insert(0, o["hub_key"])
+        prev = [k for i, k in enumerate(prev) if k != rx.get("hub_key") and k not in prev[:i]][:4]
+        if prev:
+            rx["prev_hub_keys"] = prev
+        else:
+            rx.pop("prev_hub_keys", None)
+    kept = {r.get("name") for r in new.get("receivers", [])}
+    retired = [e for e in (old.get("retired_keys") or []) if e.get("until", 0) > now]
+    for name, o in before.items():
+        if name in kept:
+            continue
+        for k in [o.get("hub_key")] + list(o.get("prev_hub_keys") or []):
+            if k and k not in current and all(e["key"] != k for e in retired):
+                retired.append({"name": name, "key": k, "until": now + RETIRED_KEY_DAYS * 86400})
+    retired = [e for e in retired if e["key"] not in current][-50:]
+    if retired:
+        new["retired_keys"] = retired
+    else:
+        new.pop("retired_keys", None)
+
+
 def stamp_receivers(old: dict, new: dict) -> None:
     """A new version, the time now, for every receiver whose settings changed."""
     before = {r.get("name"): r for r in old.get("receivers", [])}
@@ -1397,23 +1434,28 @@ def handle_join(m: dict) -> None:
             except (TypeError, ValueError):
                 return None
         j = _joins[jid] = {
-            "id": jid, "rx_pub": rx_pub, "pub": pub, "shared": x25519(priv, rx_pub),
+            "id": jid, "rx_pub": rx_pub, "pub": pub, "shared": x25519(priv, rx_pub), "auth": str(body.get("auth", ""))[:64],
             "code": join_code(rx_pub, pub), "first": now, "state": "waiting",
             "host": _plain(body.get("host")), "name": _plain(body.get("name")),
             "locator": _plain(body.get("locator"), 10), "had": _plain(body.get("had")),
             "freq_khz": num("freq_khz"), "sr": num("sr"), "srt_latency": num("srt_latency")}
         hub.add_log(f"a receiver at {m.get('ip')} ({j['host'] or '?'}) asks to join: code {j['code']}")
+        _join_identify(j)
     j["last"], j["ip"] = now, str(m.get("ip", ""))
     if j["state"] == "approved":
         rx = next((r for r in (cfg.get("hub") or {}).get("receivers", []) if r.get("name") == j["rx"]), None)
-        if not rx or not rx.get("hub_key"):
+        if not rx:
             return
         h = cfg.get("hub") or {}
-        w = {"hub_name": rx["name"], "srt_passphrase": rx["passphrase"], "hub_key": rx["hub_key"],
+        w = {"hub_name": rx["name"], "srt_passphrase": rx["passphrase"], "hub_key": rx.get("hub_key", ""),
              "srt_port": rx_own_port(h, rx) or int(h.get("rx_port", 0) or 0),
              "control_port": int(h.get("control_port", 0) or 0),
              "settings": rx_settings_body(rx) if (rx.get("manage") or {}).get("freq_khz") else {}}
-        _join_reply(jid, "welcome", _join_seal(j, json.dumps(w).encode()))
+        sealed = _join_seal(j, json.dumps(w).encode())
+        if j.get("auth_key"):           # proves to the receiver this is the hub that gave it its key
+            sealed["auth"] = hmac.new(j["auth_key"].encode(), "\n".join(
+                ("lynx-join-hub", jid, j["rx_pub"].hex() + j["pub"].hex())).encode(), hashlib.sha256).hexdigest()
+        _join_reply(jid, "welcome", sealed)
         if not j.get("sent"):
             j["sent"] = now
             hub.add_log(f"receiver {rx['name']}: joined from {j['ip']}")
@@ -1421,6 +1463,30 @@ def handle_join(m: dict) -> None:
         _join_reply(jid, "refused")
     else:
         _join_reply(jid, "wait", {"pub": j["pub"].hex()})
+
+
+def _join_identify(j: dict) -> None:
+    """A request signed with a hub key this page gave out: which receiver
+    it is. One that holds its receiver's key, current or replaced, is let
+    back in by itself with that receiver's details as they are now; one
+    holding a deleted receiver's key waits for Approve, marked as such."""
+    if not re.match(r"^[0-9a-f]{64}$", j["auth"]):
+        return
+    msg = "\n".join(("lynx-join-auth", j["id"], j["rx_pub"].hex())).encode()
+    ok = lambda k: hmac.compare_digest(hmac.new(k.encode(), msg, hashlib.sha256).hexdigest(), j["auth"])
+    h = cfg.get("hub") or {}
+    for rx in h.get("receivers", []):
+        for k in [rx.get("hub_key")] + list(rx.get("prev_hub_keys") or []):
+            if k and ok(k):
+                j["auth_key"], j["state"], j["rx"], j["verified"] = k, "approved", rx["name"], rx["name"]
+                hub.add_log(f"receiver {rx['name']}: asked to join again with its "
+                            f"{'hub key' if k == rx.get('hub_key') else 'previous hub key'}: let back in")
+                return
+    for e in h.get("retired_keys", []):
+        if ok(e["key"]):
+            j["auth_key"], j["former"] = e["key"], e["name"]
+            hub.add_log(f"a receiver holding deleted {e['name']}'s hub key asks to join: approve it on the dashboard")
+            return
 
 
 def joins_view() -> list:
@@ -1432,7 +1498,7 @@ def joins_view() -> list:
         if j["state"] == "approved" and now - j["last"] > 60:
             continue                    # it has what it needs, and stopped asking
         out.append({**{k: j.get(k) for k in ("id", "code", "state", "host", "name", "locator", "had",
-                                             "freq_khz", "sr", "ip", "rx")},
+                                             "freq_khz", "sr", "ip", "rx", "verified", "former")},
                     "waiting_s": int(now - j["first"]), "heard_s": int(now - j["last"])})
     return out
 
@@ -1505,6 +1571,7 @@ def ensure_output(o: dict) -> Supervised:
 def apply_config(new: dict) -> None:
     global cfg
     validate(new)
+    keep_old_keys(cfg.get("hub") or {}, new.get("hub") or {})
     stamp_receivers(cfg.get("hub") or {}, new.get("hub") or {})
     with lock:
         old = cfg

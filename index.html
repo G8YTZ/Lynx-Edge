@@ -412,12 +412,13 @@ function drawJoins(pv) {
   el.style.display = "";
   el.innerHTML = `<div class="pvhead"><h2>Receivers asking to join</h2></div>` + js.map(j => {
     if (j.state === "approved")
-      return `<div class="stream"><h3>${esc(j.rx)} <span class="badge live">approved</span></h3>
-        <div class="meta">Its settings went to ${esc(j.ip)}; it restarts and shows under Public viewing within a minute.</div></div>`;
-    const name = j.had || slug("rx-" + (j.name || j.host)) || "rx-new";
+      return `<div class="stream"><h3>${esc(j.rx)} <span class="badge live">${j.verified ? "back by itself" : "approved"}</span></h3>
+        <div class="meta">${j.verified ? "It proved itself with its hub key and was given its current details. " : ""}Its settings went to ${esc(j.ip)}; it restarts and shows under Public viewing within a minute.</div></div>`;
+    const name = j.former || j.had || slug("rx-" + (j.name || j.host)) || "rx-new";
     return `<div class="stream" id="join-${j.id}"><h3>Code <span style="font-size:22px;letter-spacing:2px">${esc(j.code)}</span>
         <span class="meta" style="margin:0">${esc(j.host || "?")} from ${esc(j.ip)}${j.name ? " · " + esc(j.name) : ""}${j.locator ? " " + esc(j.locator) : ""}${j.had ? " · was " + esc(j.had) : ""}</span></h3>
-      <div class="meta">Approve it only if the receiver's screen shows this same code.</div>
+      <div class="meta">${j.former ? `<b>This is ${esc(j.former)}, which was deleted here</b>: it proved itself with that receiver's hub key. Approve brings it back.`
+        : "Approve it only if the receiver's screen shows this same code."}</div>
       <div class="grid">
         <div><label>Stream name<input data-j="name" value="${esc(name)}"></label></div>
         <div><label>Owner or place<input data-j="label" value="${esc(j.name || "")}"></label></div>
@@ -588,6 +589,7 @@ async function loadCfg() {
     local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, rx_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
   $("#hubStreams").value = cfg.hub.streams.map(x => x.max ? `${x.name}:${x.max}` : x.name).join(", ");
   $("#hubAllow").value = cfg.hub.publish_allow.join(", ");
+  savedCtl = cfg.hub.control_port;
   document.querySelectorAll("#config [data-k]").forEach(el => {
     el.value = el.dataset.bool ? String(!!get(cfg, el.dataset.k)) : (get(cfg, el.dataset.k) ?? "");
     if (el.tagName === "SELECT" && el.selectedIndex < 0) el.selectedIndex = 0;
@@ -722,12 +724,13 @@ function rxConf(r) {
 function rxManage(i, on) {
   collect();
   const r = cfg.hub.receivers[i];
-  if (on) { r.hub_key = r.hub_key || newPassphrase() + newPassphrase(); r.manage = r.manage || {name: r.label || ""}; }
+  // Ticked again: the key it had, which the receiver still holds.
+  if (on) { r.hub_key = r.hub_key || (r.prev_hub_keys || [])[0] || newPassphrase() + newPassphrase(); r.manage = r.manage || {name: r.label || ""}; }
   else r.hub_key = "";
   drawRxCfg();
 }
 function newRxKey(i) {
-  if (!confirm("A new hub key: the receiver needs it in its conf before this page can manage it again. Carry on?")) return;
+  if (!confirm("A new hub key. The receiver still has the old one, which this page keeps accepting: after Save it asks to join again and is given the new one by itself, within about 3 minutes. Carry on?")) return;
   collect(); cfg.hub.receivers[i].hub_key = newPassphrase() + newPassphrase(); drawRxCfg();
 }
 // Passphrases are hidden until asked for: they ended up in screenshots.
@@ -859,8 +862,21 @@ function addRx() {
   cfg.hub.receivers.push({name: "rx-" + (cfg.hub.receivers.length + 1), label: "", passphrase: newPassphrase(), max: 0});
   drawRxCfg();
 }
-function delRx(i) { collect(); cfg.hub.receivers.splice(i, 1); drawRxCfg(); }
-function newRxPass(i) { collect(); cfg.hub.receivers[i].passphrase = newPassphrase(); drawRxCfg(); }
+// No one-way streets: each of these says how the receiver gets back.
+function delRx(i) {
+  const r = cfg.hub.receivers[i];
+  if (!confirm(`Delete ${r.name}? It is cut off when you Save. ` + (r.hub_key
+      ? "It then asks to join again by itself, and shows at the top of the dashboard marked as the deleted one: Approve brings it back."
+      : "It isn't managed from here, so it can only come back by running the join command on it."))) return;
+  collect(); cfg.hub.receivers.splice(i, 1); drawRxCfg();
+}
+function newRxPass(i) {
+  const r = cfg.hub.receivers[i];
+  if (!confirm(r.hub_key
+      ? `A new passphrase for ${r.name}. After Save the hub refuses its old one; it then asks to join again with its hub key and is given the new one by itself, within about 3 minutes. Carry on?`
+      : `A new passphrase for ${r.name}. It isn't managed from here, so after Save it asks to join again and waits for you to Approve it at the top of the dashboard. Carry on?`)) return;
+  collect(); cfg.hub.receivers[i].passphrase = newPassphrase(); drawRxCfg();
+}
 
 function addOut(type) {
   collect();
@@ -883,11 +899,17 @@ function moveOut(i, d) {
 }
 
 function setMsg(t, cls = "") { const m = $("#msg"); m.textContent = t; m.className = cls; }
+let savedCtl = null;
 async function saveCfg() {
   collect();
+  if (savedCtl && cfg.hub.control_port !== savedCtl && cfg.hub.receivers.length &&
+      !confirm(`The control port moves from ${savedCtl} to ${cfg.hub.control_port || "off"}. Receivers only know ${savedCtl}: ` +
+               `they keep sending pictures, but can't be managed, or ask to join again, until each is visited. ` +
+               `Change it back to undo. Save anyway?`)) return;
   try {
     await api("/api/config", {method: "POST", body: JSON.stringify(cfg, (k, v) => k === "_new" ? undefined : v)});
     for (const r of cfg.hub.receivers) for (const w of (r.manage && r.manage.wifi) || []) delete w._new;
+    savedCtl = cfg.hub.control_port;
     // Receivers need the hub: saying "applied" while it's off would hide that
     // nothing is listening for them (BATC box, 22 Dec 2026).
     if (!cfg.hub.enabled && (cfg.hub.receivers.length || cfg.hub.control_port))
