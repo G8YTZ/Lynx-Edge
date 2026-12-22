@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.28.2"
+VERSION = "0.29.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -95,7 +95,7 @@ def load_config() -> dict:
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     validate(data)
-    if not CONFIG_PATH.exists():
+    if wifi_secrets_off_disk(data) or not CONFIG_PATH.exists():
         save_config(data)
     return data
 
@@ -105,6 +105,117 @@ def save_config(data: dict) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     os.replace(tmp, CONFIG_PATH)
+
+
+# ---------------------------------------------------------------- Wi-Fi passwords
+# Wi-Fi passwords live only on the receiver (Justin, 22 Dec 2026: "Wi-Fi
+# passwords must only be stored on the box, never the portal"). One typed on
+# the page is held here in memory until the receiver confirms the settings
+# that carried it, then dropped; it is never written to disk, never sent back
+# to the page, and a network sent without one keeps the password the receiver
+# already has. A password lost before delivery (this box restarted) is shown
+# as "not delivered: type it again".
+WIFI_PSK_TTL = 3600
+_psk_mem = {}            # (receiver, ssid) -> {"psk", "v", "until"}
+
+
+def keep_owners(old: dict, new: dict) -> None:
+    """A receiver's owner can't be changed on the page: only set once, where
+    none was set (one approved before owners were kept)."""
+    before = {r.get("name"): r.get("owner") for r in old.get("receivers", [])}
+    by_key = {r.get("hub_key"): r.get("owner") for r in old.get("receivers", []) if r.get("hub_key")}
+    for rx in new.get("receivers", []):
+        # Checked on saving, not on loading: a config from before must still start.
+        m = rx.get("manage") or {}
+        loc = str(m.get("locator", "") or "").strip().upper()
+        if loc and not LOC_RE.match(loc):
+            raise ValueError(f"Remote receiver {rx.get('name')}: locator must be 6 characters, such as IO91XK")
+        if loc:
+            m["locator"] = loc
+        was = before.get(rx.get("name")) or by_key.get(rx.get("hub_key"))   # renamed: same receiver
+        o = str(rx.get("owner", "") or "").strip().upper()
+        if was:
+            rx["owner"] = was
+        elif o:
+            if not re.match(r"^[A-Z0-9]{1,4}[0-9][A-Z0-9/]{0,8}$", o):
+                raise ValueError(f"Remote receiver {rx.get('name')}: owner must be a callsign, such as G8YTZ")
+            rx["owner"] = o
+        else:
+            rx.pop("owner", None)
+
+
+def wifi_secrets_off_disk(data: dict) -> bool:
+    """At start: passwords an older version saved go to memory, to be
+    dropped once the receiver is known to have them; any still marked as
+    on their way are lost (memory doesn't survive a restart). True if the
+    config changed and must be saved."""
+    changed = False
+    for rx in (data.get("hub") or {}).get("receivers", []):
+        m = rx.get("manage") or {}
+        for w in m.get("wifi") or []:
+            psk = w.pop("psk", None)
+            if psk:
+                changed = True
+                _psk_mem[(rx.get("name"), w.get("ssid"))] = {"psk": psk, "v": int(m.get("v", 0) or 0),
+                                                            "until": time.time() + WIFI_PSK_TTL, "legacy": True}
+                w["psk_state"] = "sending"
+            elif psk == "" and "open" not in w and w.get("psk_state") is None:
+                w["open"] = True
+                changed = True
+            elif w.get("psk_state") == "sending" and (rx.get("name"), w.get("ssid")) not in _psk_mem:
+                w["psk_state"] = "lost"
+                changed = True
+    return changed
+
+
+def wifi_secrets_in(old: dict, new: dict) -> list:
+    """A saved config from the page: take any password typed into memory and
+    out of the config. Returns [(receiver, ssid, psk)] to file once the new
+    settings version is known."""
+    typed = []
+    before = {(r.get("name"), w.get("ssid")): w for r in old.get("receivers", [])
+              for w in ((r.get("manage") or {}).get("wifi") or [])}
+    for rx in new.get("receivers", []):
+        for w in ((rx.get("manage") or {}).get("wifi") or []):
+            psk = str(w.pop("psk", "") or "")
+            prev = before.get((rx.get("name"), w.get("ssid")))
+            w.pop("psk_state", None)
+            w.pop("psk_at", None)
+            if psk:
+                typed.append((rx.get("name"), w["ssid"], psk))
+                w["psk_state"], w["psk_at"] = "sending", int(time.time())
+                w.pop("open", None)
+            elif prev is not None:
+                for k in ("psk_state", "psk_at", "open"):
+                    if k in prev:
+                        w[k] = prev[k]
+                    else:
+                        w.pop(k, None)
+            elif w.get("open") is not False:
+                w["open"] = True                    # a new network with no password: an open one
+    return typed
+
+
+def wifi_delivered(rx: dict, have) -> bool:
+    """The receiver has the settings that carried a password, or (one saved
+    by an older version) already lists the network: drop it. Also drops
+    ones kept too long. True if the config needs saving."""
+    changed = False
+    m = rx.get("manage") or {}
+    for w in m.get("wifi") or []:
+        k = (rx.get("name"), w.get("ssid"))
+        e = _psk_mem.get(k)
+        if not e:
+            continue
+        if have is not None and have >= e["v"] and (not e.get("legacy") or have > 0):
+            _psk_mem.pop(k)
+            w["psk_state"] = "delivered"
+            changed = True
+        elif time.time() > e["until"]:
+            _psk_mem.pop(k)
+            w["psk_state"] = "lost"
+            changed = True
+    return changed
 
 
 def _check_passphrase(p: str, where: str) -> None:
@@ -1176,7 +1287,7 @@ class Hub(Supervised):
                        "net": p.get("rx_net", "")[4:], "quality": p.get("rx_quality", ""),
                        # Only from a heartbeat heard lately: an old one would say
                        # "in use" for a network the receiver has left.
-                       "wifi": rx_wifi_view(p.get("rx_wifi", "")) if 0 <= p.get("rx_heard_s", -1) <= 30 else None,
+                       "wifi": rx_wifi_last(rx.get("name"), p),
                        "manage": rx_manage_state(rx, p)} if rx else None,
                 "on_air": on_air, "in_kbps": round(self.in_kbps.get(n, 0.0), 1) if on_air else 0.0,
                 "max": (int(h.get("local_max", 0) or 0) if n == local else
@@ -1209,6 +1320,7 @@ RX_CFG_MAGIC, RX_UPD_MAGIC = "LYNXCFG1", "LYNXUPD1"
 RX_MANAGE_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency", "wifi", "wifi_use", "wifi_pref", "wifi_remove",
                     "wifi_test")
 _rx_sent = {}            # name -> when settings were last sent
+_rx_caps = {}            # name -> what its version can do, from its VER line ("wk": keeps a Wi-Fi password sent none)
 _rx_update = {}          # name -> {"v", "ref", "until", "from_ver", "result"}
 
 
@@ -1226,8 +1338,18 @@ def rx_settings_body(rx: dict) -> dict:
     if isinstance(m.get("wifi"), list) and rx.get("hub_key"):
         # Its Wi-Fi networks, first preferred. Passwords encrypted with the
         # hub key; the packet's signature covers them as well.
-        body["wifi"] = [{"ssid": w["ssid"], **({"psk": _wifi_seal(rx["hub_key"], w["psk"])} if w.get("psk") else {})}
-                        for w in m["wifi"]]
+        # Only a password just typed (from memory); "open" for a network with
+        # none; neither means "keep the password you have".
+        def one(w):
+            e = _psk_mem.get((rx.get("name"), w["ssid"]))
+            if e:
+                return {"ssid": w["ssid"], "psk": _wifi_seal(rx["hub_key"], e["psk"])}
+            return {"ssid": w["ssid"], **({"open": True} if w.get("open") else {})}
+        nets = [one(w) for w in m["wifi"]]
+        # A receiver too old to keep its password when sent none would take
+        # such a network as open and lose it: send it no list at all then.
+        if "wk" in _rx_caps.get(rx.get("name"), {"wk"}) or all("psk" in n or n.get("open") for n in nets):
+            body["wifi"] = nets
     h = cfg.get("hub") or {}
     if int(h.get("control_port", 0) or 0):
         body["hub_control_port"] = int(h["control_port"])
@@ -1273,6 +1395,25 @@ def rx_wifi_view(line: str):
             "auth": _pairs(f[8], un) if len(f) > 8 else None,
             "tests": _pairs(f[9], un) if len(f) > 9 else {},
             "last": _wifi_last(f[10], un) if len(f) > 10 else None}
+
+
+_rx_wifi_seen = {}       # name -> (time heard, its Wi-Fi view): kept while it can't be heard
+
+
+def rx_wifi_last(name: str, p: dict):
+    """Its Wi-Fi as last heard. Kept through a switch or a test, when no
+    heartbeat arrives for a minute or two (the rows used to vanish), with
+    "stale_s": how old it is. Forgotten after an hour."""
+    if 0 <= p.get("rx_heard_s", -1) <= 30:
+        v = rx_wifi_view(p.get("rx_wifi", ""))
+        if v:
+            _rx_wifi_seen[name] = (time.time(), v)
+            return dict(v, stale_s=0)
+        return None
+    at, v = _rx_wifi_seen.get(name, (0, None))
+    if not v or time.time() - at > 3600:
+        return None
+    return dict(v, stale_s=int(time.time() - at), now_was=v.get("now"))
 
 
 def _wifi_last(field: str, un):
@@ -1501,8 +1642,13 @@ def manage_receivers(snap: dict) -> None:
         heard = 0 <= p.get("rx_heard_s", -1) <= 10
         if not key:
             continue
+        if heard and p.get("rx_ver"):
+            _rx_caps[name] = set(p["rx_ver"].split()[3:])
         m = rx.get("manage") or {}
         have = _rx_cfg_version(p)
+        if wifi_delivered(rx, have if heard else None):
+            with lock:
+                save_config(cfg)
         if heard and m.get("freq_khz") and have is not None and have < int(m.get("v", 0) or 0) \
                 and now - _rx_sent.get(name, 0) >= 5:
             _rx_sent[name] = now
@@ -1693,6 +1839,10 @@ def joins_view() -> list:
     return out
 
 
+CALL_RE = re.compile(r"^[A-Z0-9]{1,4}[0-9][A-Z0-9/]{0,8}$")
+LOC_RE = re.compile(r"^[A-R]{2}[0-9]{2}[A-X]{2}$")
+
+
 def approve_join(jid: str, a: dict) -> str:
     """Add the receiver (or give an existing one new secrets) and let it in."""
     j = _joins.get(jid)
@@ -1711,6 +1861,12 @@ def approve_join(jid: str, a: dict) -> str:
         rx = {"name": name, "max": 0}
         rxs.append(rx)
     rx["label"] = str(a.get("label", rx.get("label", "")) or "")[:60]
+    # Its owner's callsign: given once, here, and fixed from then on (later
+    # it comes from the owner's BATC login).
+    owner = str(a.get("owner", "") or rx.get("owner", "") or "").strip().upper()
+    if not CALL_RE.match(owner):
+        raise ValueError("owner: the owner's callsign, such as G8YTZ")
+    rx["owner"] = rx.get("owner") or owner
     rx["passphrase"] = secrets.token_hex(12)
     rx["hub_key"] = secrets.token_hex(16)
     m = rx.get("manage") or {}
@@ -1719,7 +1875,7 @@ def approve_join(jid: str, a: dict) -> str:
         m[k] = int(v) if v not in (None, "") else (None if k == "srt_latency" else 0)
     # "name" in the request is the stream name; the name on panels is the site's
     m["name"] = str(a.get("site_name", m.get("name") or j.get("name") or "") or "")[:40]
-    m["locator"] = str(a.get("locator", m.get("locator") or j.get("locator") or "") or "")[:10]
+    m["locator"] = str(a.get("locator", m.get("locator") or j.get("locator") or "") or "").strip().upper()[:6]
     if not m["freq_khz"] or not m["sr"]:
         raise ValueError("give it a frequency and symbol rate")
     rx["manage"] = m
@@ -1763,7 +1919,13 @@ def apply_config(new: dict) -> None:
     validate(new)
     keep_old_keys(cfg.get("hub") or {}, new.get("hub") or {})
     keep_old_control(cfg.get("hub") or {}, new.get("hub") or {})
+    keep_owners(cfg.get("hub") or {}, new.get("hub") or {})
+    typed = wifi_secrets_in(cfg.get("hub") or {}, new.get("hub") or {})
     stamp_receivers(cfg.get("hub") or {}, new.get("hub") or {})
+    by = {r.get("name"): r for r in (new.get("hub") or {}).get("receivers", [])}
+    for name, ssid, psk in typed:
+        _psk_mem[(name, ssid)] = {"psk": psk, "v": int(((by.get(name) or {}).get("manage") or {}).get("v", 0) or 0),
+                                  "until": time.time() + WIFI_PSK_TTL}
     with lock:
         old = cfg
         cfg = new

@@ -39,6 +39,15 @@
   .badge.live { background: var(--live); color: #04210f; } .badge.waiting { background: var(--wait); color: #2a1900; }
   .badge.retrying { background: var(--bad); }
   .wrow { display: grid; grid-template-columns: 128px minmax(150px, 1fr) minmax(150px, 1fr) auto; gap: 6px; align-items: center; margin: 6px 0 0; }
+  .rxsum { display: grid; grid-template-columns: 16px minmax(110px, 1fr) minmax(100px, 1.2fr) 128px minmax(150px, 1.2fr) minmax(140px, 1.2fr) minmax(120px, 1fr);
+    gap: 10px; align-items: center; padding: 10px 6px; border-top: 1px solid var(--line); cursor: pointer; }
+  .rxsum:hover { background: rgba(255,255,255,.03); }
+  .rxsum .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .rxdetail { margin: 4px 0 14px 22px; }
+  @media (max-width: 760px) { .rxsum { grid-template-columns: 16px 1fr 128px; } .rxsum .hint { display: none; } }
+  .wpsk { display: flex; gap: 4px; align-items: center; min-width: 0; }
+  .wpsk input { flex: 1; min-width: 0; }
+  .b.eye { padding: 6px 8px; flex: none; }
   .wrow .wact { display: flex; gap: 6px; align-items: center; justify-content: flex-end; }
   .hint.wnote { margin: 2px 0 4px 134px; }
   @media (max-width: 760px) { .wrow { grid-template-columns: 1fr 1fr; } .hint.wnote { margin-left: 0; } }
@@ -97,13 +106,14 @@
   <button id="updBtn" class="upd" style="display:none" onclick="doUpdate()"></button>
   <nav>
     <button data-tab="dash" class="on">Dashboard</button>
+    <button data-tab="receivers">Receivers</button>
     <button data-tab="config">Config</button>
   </nav>
 </header>
 
 <main>
   <section id="dash" class="tab on">
-    <div class="panel" id="joinPanel" style="display:none"></div>
+    <div class="panel" id="joinNote" style="display:none"></div>
     <div class="panel"><h2>Signal flow</h2><div id="diagram"></div></div>
     <div class="panel" id="dataPanel"><h2>Data</h2><div id="data"></div></div>
     <div class="panel" id="pvPanel" style="display:none"></div>
@@ -160,17 +170,7 @@
         <div class="wide"><label>Streams from other repeaters: name, or name:limit (a limit on gb3oo covers gb3oo-1 and gb3oo-2 too), separated by commas<input id="hubStreams" placeholder="e.g. gb3oo, gb3jv:10 (empty: none)"></label></div>
         <div class="wide"><label>Networks allowed to send a stream in (publish), separated by commas<input id="hubAllow" placeholder="e.g. 127.0.0.1/32, 192.168.0.0/16"></label></div>
       </div>
-      <div id="rxCfgWrap">
-        <div class="outhead" style="margin-top:16px"><h3>Remote receivers</h3>
-          <button class="b" onclick="addRx()">+ Receiver</button></div>
-        <div class="grid" style="margin-bottom:10px"><div><label>Receivers' port (UDP)<input data-k="hub.rx_port" type="number" min="0" max="65535"></label></div>
-          <div><label>Control port (UDP, 0 = off)<input data-k="hub.control_port" type="number" min="0" max="65535"></label></div>
-          <div class="wide"><label>Other addresses for this hub, for the receivers (separated by commas)<input id="hubAlt" placeholder="e.g. new.example.org (empty: only the public name)"></label></div>
-          <div class="wide hint" style="align-self:end">Moving this hub: add its new address here first and Save, so every receiver learns it; then move. A receiver that can't reach the hub for 4 minutes tries the next address. Every receiver calls the receivers' port by its name, with its own passphrase. The control port carries their heartbeat and settings, so they can be managed from here or from a Lynx. Forward both.</div></div>
-        <div id="rxCfg"></div>
-        <p class="hint">A remote receiver calls this box from anywhere, by its name and with its own passphrase: nothing needs opening where it lives. Viewers then watch it on the viewing port as <code>read:NAME</code>, and nothing else can send to that stream. To add one, run this on the receiver (a Raspberry Pi with a Minitiouner, logged in as its normal user): it shows a code, and the receiver appears at the top of the dashboard asking to join with the same code. Approve it there, and from then on its frequency, name and updates are set from this page.</p>
-        <div class="url"><input readonly id="joinCmd" onclick="this.select()"><button class="b" onclick="copyUrl(this)">Copy</button></div>
-      </div>
+      <p class="hint">Remote receivers have a page of their own: <a href="#" onclick="document.querySelector('nav [data-tab=receivers]').click();return false">Receivers</a>.</p>
       <p class="hint">Many viewers on one port, every packet untouched: both programmes, the programme guide and the time reach every viewer exactly as transmitted. Viewers open <code>srt://NAME:PORT?streamid=read:STREAM</code>; a player that can't send a stream ID (VLC) gets this box's stream. Another repeater sends its stream in as a caller with stream ID <code>publish:STREAM</code>, from the allowed networks only. Forward only the SRT port on the router. Linux only for now.</p>
     </div>
     <div id="outCfg"></div>
@@ -183,6 +183,28 @@
       <button class="b go" onclick="saveCfg()">Save and apply</button>
     </div>
     <p class="hint">Saving restarts only what changed. Changing the input or adding or removing an output briefly restarts the ingest, and every output follows it.</p>
+  </section>
+  <section id="receivers" class="tab">
+    <div class="panel" id="joinPanel" style="display:none"></div>
+    <div class="panel">
+      <div id="rxCfgWrap">
+        <div class="outhead"><h2>Remote receivers</h2>
+          <button class="b" onclick="addRx()">+ Receiver</button></div>
+        <div class="grid" style="margin-bottom:10px"><div><label>Receivers' port (UDP)<input data-k="hub.rx_port" type="number" min="0" max="65535"></label></div>
+          <div><label>Control port (UDP, 0 = off)<input data-k="hub.control_port" type="number" min="0" max="65535"></label></div>
+          <div class="wide"><label>Other addresses for this hub, for the receivers (separated by commas)<input id="hubAlt" placeholder="e.g. new.example.org (empty: only the public name)"></label></div>
+          <div class="wide hint" style="align-self:end">Moving this hub: add its new address here first and Save, so every receiver learns it; then move. A receiver that can't reach the hub for 4 minutes tries the next address. Every receiver calls the receivers' port by its name, with its own passphrase. The control port carries their heartbeat and settings, so they can be managed from here or from a Lynx. Forward both.</div></div>
+        <div id="rxCfg"></div>
+        <p class="hint">A remote receiver calls this box from anywhere, by its name and with its own passphrase: nothing needs opening where it lives. Viewers then watch it on the viewing port as <code>read:NAME</code>, and nothing else can send to that stream. To add one, run this on the receiver (a Raspberry Pi with a Minitiouner, logged in as its normal user): it shows a code, and the receiver appears at the top of the dashboard asking to join with the same code. Approve it there, and from then on its frequency, name and updates are set from this page.</p>
+        <div class="url"><input readonly id="joinCmd" onclick="this.select()"><button class="b" onclick="copyUrl(this)">Copy</button></div>
+      </div>
+    </div>
+    <div class="panel toolbar">
+      <span style="flex:1"></span>
+      <span id="msg2"></span>
+      <button class="b" onclick="loadCfg()">Revert</button>
+      <button class="b go" onclick="saveCfg()">Save and apply</button>
+    </div>
   </section>
 </main>
 <footer id="foot"></footer>
@@ -223,7 +245,7 @@ let cfg = null, progs = [];
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
   document.querySelectorAll(".tab").forEach(t => t.classList.toggle("on", t.id === b.dataset.tab));
-  if (b.dataset.tab === "config") loadCfg();
+  if (b.dataset.tab === "config" || b.dataset.tab === "receivers") loadCfg();
 });
 
 async function api(path, opts = {}) {
@@ -420,6 +442,10 @@ function drawJoins(pv) {
   const key = JSON.stringify(js.map(j => [j.id, j.state, j.code]));
   if (key === joinShown) return;
   joinShown = key;
+  const waiting = js.filter(j => j.state !== "approved").length, note = $("#joinNote");
+  note.style.display = waiting ? "" : "none";
+  note.innerHTML = waiting ? `<div class="pvhead"><h2>${waiting} receiver${waiting > 1 ? "s" : ""} asking to join</h2>
+    <button class="b go" onclick="document.querySelector('nav [data-tab=receivers]').click()">Open Receivers</button></div>` : "";
   if (!js.length) { el.style.display = "none"; el.innerHTML = ""; return; }
   el.style.display = "";
   el.innerHTML = `<div class="pvhead"><h2>Receivers asking to join</h2></div>` + js.map(j => {
@@ -428,12 +454,14 @@ function drawJoins(pv) {
         <div class="meta">${j.verified ? "It proved itself with its hub key and was given its current details. " : ""}Its settings went to ${esc(j.ip)}; it restarts and shows under Public viewing within a minute.</div></div>`;
     const name = j.former || j.had || slug("rx-" + (j.name || j.host)) || "rx-new";
     return `<div class="stream" id="join-${j.id}"><h3>Code <span style="font-size:22px;letter-spacing:2px">${esc(j.code)}</span>
-        <span class="meta" style="margin:0">${esc(j.host || "?")} from ${esc(j.ip)}${j.name ? " · " + esc(j.name) : ""}${j.locator ? " " + esc(j.locator) : ""}${j.had ? " · was " + esc(j.had) : ""}</span></h3>
+        <span class="meta" style="margin:0">${esc(j.host || "?")} from ${esc(j.ip)}${j.name ? " · " + esc(j.name) : ""}${j.locator ? " " + esc(j.locator) : ""}${j.had ? " · was " + esc(j.had) : ""} · waiting ${fmtAge(j.waiting_s || 0)}</span></h3>
       <div class="meta">${j.former ? `<b>This is ${esc(j.former)}, which was deleted here</b>: it proved itself with that receiver's hub key. Approve brings it back.`
         : "Approve it only if the receiver's screen shows this same code."}</div>
       <div class="grid">
         <div><label>Stream name<input data-j="name" value="${esc(name)}"></label></div>
-        <div><label>Owner or place<input data-j="label" value="${esc(j.name || "")}"></label></div>
+        <div><label>Owner's callsign (fixed once approved)<input data-j="owner" placeholder="e.g. G8YTZ" style="text-transform:uppercase"></label></div>
+        <div><label>Town<input data-j="site_name" value="${esc(j.name || "")}" placeholder="e.g. Crowborough"></label></div>
+        <div><label>Locator (6 characters)<input data-j="locator" value="${esc(j.locator || "")}" maxlength="6" placeholder="e.g. JO01AJ" style="text-transform:uppercase"></label></div>
         <div><label>Frequency kHz<input data-j="freq_khz" type="number" min="0" value="${j.freq_khz || ""}" placeholder="e.g. 436000"></label></div>
         <div><label>Symbol rate kS/s<input data-j="sr" type="number" min="0" value="${j.sr || ""}" placeholder="e.g. 1000"></label></div>
         <div style="align-self:end"><button class="b" onclick="joinAct('${j.id}','approve')">Approve</button>
@@ -531,8 +559,8 @@ async function refresh() {
     if (st.data) drawData(st.data);
     drawHub(st.hub);
     drawJoins(st.hub);
-    rxLive = {};
-    for (const x of (st.hub && st.hub.streams) || []) if (x.rx) rxLive[x.name] = x.rx;
+    rxLive = {}; rxAir = {};
+    for (const x of (st.hub && st.hub.streams) || []) if (x.rx) { rxLive[x.name] = x.rx; rxAir[x.name] = x.on_air; }
     drawWifiStates();
     $("#cards").innerHTML = card(st.input, true) + st.outputs.map(o => card(o, false)).join("");
     for (const k of openLogs) loadLog(k);
@@ -631,7 +659,7 @@ async function loadCfg() {
   $("#hubAllow").value = cfg.hub.publish_allow.join(", ");
   $("#hubAlt").value = (cfg.hub.alt_hosts || []).join(", ");
   savedCtl = cfg.hub.control_port;
-  document.querySelectorAll("#config [data-k]").forEach(el => {
+  document.querySelectorAll("#config [data-k], #receivers [data-k]").forEach(el => {
     el.value = el.dataset.bool ? String(!!get(cfg, el.dataset.k)) : (get(cfg, el.dataset.k) ?? "");
     if (el.tagName === "SELECT" && el.selectedIndex < 0) el.selectedIndex = 0;
     if (el.type === "number" && el.value === "") el.value = 0;
@@ -706,7 +734,7 @@ function applyGrey(i) {
 }
 
 function collect() {
-  document.querySelectorAll("#config [data-k]").forEach(el => {
+  document.querySelectorAll("#config [data-k], #receivers [data-k]").forEach(el => {
     put(cfg, el.dataset.k, el.dataset.bool ? el.value === "true" : el.type === "number" ? Number(el.value) : el.value);
   });
   cfg.hub.local_stream = cfg.hub.local_stream.trim().toLowerCase();
@@ -731,9 +759,10 @@ function drawRxCfg() {
   const rxs = cfg.hub.receivers;
   const jc = document.getElementById("joinCmd");
   if (jc) jc.value = joinCmd();
-  $("#rxCfg").innerHTML = rxs.length ? rxs.map((r, i) => `<div class="grid" style="margin-bottom:6px;${i ? "border-top:1px solid var(--line);padding-top:12px" : ""}">
+  $("#rxCfg").innerHTML = rxs.length ? rxs.map((r, i) => `<div class="rxsum${rxOpen.has(i) ? " open" : ""}" onclick="rxToggle(${i})" id="rxsum-${i}">${rxSummary(r, i)}</div>` +
+    (!rxOpen.has(i) ? "" : `<div class="grid rxdetail">
       <div><label>Stream name<input data-rx="${i}" data-f="name" value="${esc(r.name)}" placeholder="e.g. rx-g4xyz"></label></div>
-      <div><label>Owner or place<input data-rx="${i}" data-f="label" value="${esc(r.label || "")}" placeholder="e.g. G4XYZ Crowborough"></label></div>
+      <div><label>Owner's callsign${r.owner ? " (fixed)" : ""}<input data-rx="${i}" data-f="owner" value="${esc(r.owner || "")}" ${r.owner ? "readonly" : ""} placeholder="e.g. G4XYZ (set once)" style="text-transform:uppercase"></label></div>
       ${r.port && r.port !== cfg.hub.rx_port ? `<div><label>Its own port (UDP, 0 = the receivers' port)<input data-rx="${i}" data-f="port" type="number" min="0" max="65535" value="${r.port}"></label></div>` : ""}
       <div><label>Passphrase<span style="display:flex;gap:6px"><input data-rx="${i}" data-f="passphrase" type="${rxShown.has(i) ? "text" : "password"}" autocomplete="off" value="${esc(r.passphrase)}">
         <button class="b" style="white-space:nowrap" onclick="rxShow(${i})">${rxShown.has(i) ? "Hide" : "Show"}</button></span></label></div>
@@ -746,15 +775,36 @@ function drawRxCfg() {
       ${r.hub_key ? `
       <div><label>Frequency kHz<input data-rx="${i}" data-m="freq_khz" type="number" min="0" value="${r.manage?.freq_khz || ""}" placeholder="e.g. 436000"></label></div>
       <div><label>Symbol rate kS/s (Knucker: bandwidth kHz)<input data-rx="${i}" data-m="sr" type="number" min="0" value="${r.manage?.sr || ""}" placeholder="e.g. 1000"></label></div>
-      <div><label>Name on panels<input data-rx="${i}" data-m="name" value="${esc(r.manage?.name || "")}" placeholder="e.g. Crystal Palace"></label></div>
-      <div><label>Locator<input data-rx="${i}" data-m="locator" value="${esc(r.manage?.locator || "")}" placeholder="e.g. IO91XK"></label></div>
+      <div><label>Town (name on panels)<input data-rx="${i}" data-m="name" value="${esc(r.manage?.name || "")}" placeholder="e.g. Crystal Palace"></label></div>
+      <div><label>Locator (6 characters)<input data-rx="${i}" data-m="locator" maxlength="6" value="${esc(r.manage?.locator || "")}" placeholder="e.g. IO91XK" style="text-transform:uppercase"></label></div>
       <div><label>SRT latency ms (blank = its own)<input data-rx="${i}" data-m="srt_latency" type="number" min="20" max="8000" value="${r.manage?.srt_latency ?? ""}"></label></div>
       <div style="align-self:end"><button class="b" onclick="newRxKey(${i})">New hub key</button></div>
       <div class="wide hint" id="rxsw-${i}">${rxSoftware(r.name, rxLive[r.name])}</div>
       ${wifiRows(r, i)}
       <details class="wide"><summary class="hint" style="cursor:pointer">Its settings by hand (instead of the join command)</summary>
         <pre class="log" style="display:block">${esc(rxConf(r))}</pre></details>` : ""}
-    </div>`).join("") : `<div class="none">No remote receivers.</div>`;
+    </div>`)).join("") : `<div class="none">No remote receivers.</div>`;
+}
+// One line per receiver; it opens to its settings (Justin, 22 Dec 2026: all
+// the remote receivers on one page of their own).
+let rxOpen = new Set(), rxAir = {};
+function rxToggle(i) {
+  if (event && event.target.closest("button, input, a")) return;
+  collect();
+  rxOpen.has(i) ? rxOpen.delete(i) : rxOpen.add(i);
+  drawRxCfg();
+}
+function rxSummary(r, i) {
+  const h = rxLive[r.name], m = r.manage || {}, heard = h && h.heard_s >= 0 && h.heard_s <= 30;
+  const air = rxAir[r.name];
+  const st = !h ? ["", "not heard"] : air ? ["live", "on air"] : heard ? ["waiting", "no signal"] : ["retrying", "no heartbeat"];
+  const wf = h && h.wifi && !h.wifi.stale_s ? h.wifi : null;
+  return `<span class="chev">${rxOpen.has(i) ? "▾" : "▸"}</span><b>${esc(r.name || "(new)")}</b>` +
+    `<span class="hint">${esc([r.owner, m.name, m.locator].filter(Boolean).join(" · ") || r.label || "")}</span>` +
+    `<span class="badge ${st[0]} wbadge">${st[1]}</span>` +
+    `<span class="hint">${m.freq_khz ? `${(m.freq_khz / 1000).toFixed(3)} MHz · ${m.sr} kS/s` : r.hub_key ? "tuning not set" : "not managed here"}</span>` +
+    `<span class="hint">${wf && wf.now ? `Wi-Fi ${esc(wf.now)}${wf.seen && wf.seen[wf.now] != null ? ` ${wf.seen[wf.now]} dBm` : ""}` : ""}</span>` +
+    `<span class="hint">${h && rxRunning(h) ? "version " + esc(rxRunning(h)) + (h.latest && h.latest.sha && h.latest.sha !== rxRunning(h) ? " (newer: " + esc(h.latest.sha) + ")" : "") : ""}</span>`;
 }
 function rxPortOf(r) { return r.port && r.port !== cfg.hub.rx_port ? r.port : cfg.hub.rx_port; }
 function rxConf(r) {
@@ -801,7 +851,7 @@ function collectRx() {
   document.querySelectorAll("#rxCfg [data-m]").forEach(el => {
     const r = cfg.hub.receivers[+el.dataset.rx];
     r.manage = r.manage || {};
-    const v = el.value.trim();
+    const v = el.dataset.m === "locator" ? el.value.trim().toUpperCase() : el.value.trim();
     r.manage[el.dataset.m] = el.type === "number" ? (v === "" ? (el.dataset.m === "srt_latency" ? null : 0) : Number(v)) : v;
   });
   document.querySelectorAll("#rxCfg [data-rx][data-f]").forEach(el => {
@@ -810,7 +860,8 @@ function collectRx() {
   });
   document.querySelectorAll("#rxCfg [data-w]").forEach(el => {
     const [i, j, f] = el.dataset.w.split(":"), w = cfg.hub.receivers[+i].manage.wifi[+j];
-    w[f] = f === "ssid" ? el.value.trim() : el.value;
+    if (f === "psk") { if (el.value) w.psk = el.value; else delete w.psk; }   // blank: keep the receiver's
+    else w[f] = el.value.trim();
   });
 }
 function addWifi(i) {
@@ -842,6 +893,7 @@ function applyWifi(i, j) {
 function canDo(h, what) {
   const wf = h && h.wifi;
   if (!wf) return "the receiver isn't reporting its Wi-Fi";
+  if (wf.stale_s) return "the receiver can't be heard right now";
   if (what === "test" && wf.auth == null) return "update the receiver first: its version can't test a network";
   return "";
 }
@@ -868,7 +920,7 @@ function wifiState(r, w) {
   if (!h) return "receiver not heard";
   if (!h.wifi) return h.heard_s < 0 || h.heard_s > 30 ? (h.heard_s < 0 ? "no heartbeat from the receiver" : `no heartbeat for ${fmtAge(h.heard_s)}`)
     : "receiver can't report Wi-Fi yet: Update it";
-  return wifiWords(h.wifi, w.ssid, h.wifi.have.includes(w.ssid) ? "on the receiver" : "sending…");
+  return wifiAsOf(h.wifi) + wifiWords(h.wifi, w.ssid, h.wifi.have.includes(w.ssid) ? "on the receiver" : "sending…") + pskWords(w, h);
 }
 // Green In use, amber Available, red Unavailable (Justin, 22 Dec 2026),
 // word and colour both; Unknown when the receiver isn't reporting scans.
@@ -897,11 +949,22 @@ function wifiBadge(h, ssid, r) {
   // A receiver older than its own scans (it reports no proven times) only
   // knew the network it was on: its "not seen" means nothing.
   const scans = wf && wf.seen != null && wf.proven != null;
-  const [cls, word] = !wf ? ["", "Unknown"] : wf.now === ssid ? ["live", "In use"]
+  const [cls, word] = !wf ? ["", "Unknown"] : wf.stale_s && wf.now === ssid ? ["", "Last in use"] : wf.now === ssid ? ["live", "In use"]
     : auth === "failed" ? ["retrying", "Password failed"]
     : !scans ? ["", "Unknown"] : wf.seen[ssid] == null ? ["retrying", "Unavailable"]
     : auth === "ok" ? ["waiting", "Available"] : ["", "Not tested"];
   return `<span class="badge ${cls} wbadge">${word}</span>`;
+}
+// Not heard for a while (a switch or test under way): the last that was heard, and how old.
+function wifiAsOf(wf) { return wf.stale_s ? `as last heard, ${fmtAge(wf.stale_s)} ago: ` : ""; }
+// Its password: never shown, never kept here; only whether it reached the receiver.
+function pskWords(w, h) {
+  if (w.open) return " · open network, no password";
+  const st = w.psk_state;
+  if (st === "lost") return ` · <b style="color:var(--bad)">password not delivered: type it again</b>`;
+  if (st === "sending") return " · password on its way to the receiver";
+  if (h && h.version && !/\bwk\b/.test(h.version)) return " · update the receiver before changing its networks";
+  return "";
 }
 function wifiWords(wf, ssid, known) {
   const now = wf.now === ssid, sig = wf.seen ? wf.seen[ssid] : undefined;
@@ -943,6 +1006,7 @@ const PROVEN_S = 3600;
 function removeBlock(r, ssid) {
   const h = rxLive[r.name];
   if (!h || !h.wifi) return "the receiver isn't reporting its Wi-Fi";
+  if (h.wifi.stale_s) return "the receiver can't be heard right now";
   if (!h.wifi.have.includes(ssid)) return "";          // not on the receiver: nothing to strand
   if (h.wifi.proven == null) return "update the receiver first: it doesn't yet say which networks are proven";
   const left = h.wifi.have.filter(n => n !== ssid);
@@ -951,6 +1015,7 @@ function removeBlock(r, ssid) {
   return "needs another network that has reached the hub for an hour without a break" +
     (best ? `; best so far ${best[0]}, ${fmtDur(best[1])}` : "");
 }
+function eye(b) { const inp = b.previousElementSibling; inp.type = inp.type === "password" ? "text" : "password"; }
 function prefBox(i, ssid) {
   const m = cfg.hub.receivers[i].manage || {};
   return `<label title="Preferred: joined first at start-up" style="display:flex;align-items:center;gap:4px;text-transform:none;font-size:13px;white-space:nowrap;margin:0">
@@ -968,13 +1033,14 @@ function wifiOther(r, i) {
   if (!h || !h.wifi) return "";
   return h.wifi.have.filter(n => !mine.includes(n)).map(n => `<div class="wrow">
     ${wifiBadge(h, n, r)}
-    <input readonly value="${esc(n)}"><input readonly value="" placeholder="kept on the receiver">
+    <input readonly value="${esc(n)}"><span class="wpsk"><input readonly value="" placeholder="kept on the receiver"><button class="b eye" disabled>👁</button></span>
     <span class="wact">${prefBox(i, n)}
-    ${h.wifi.now === n ? "" : `<button class="b" ${canDo(h, "test") ? "disabled" : ""} title="${esc(canDo(h, "test"))}" onclick="testWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Test</button><button class="b" style="white-space:nowrap" onclick="useWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Use now</button>`}
+    ${(() => { const busy = h.wifi.now === n ? "it's in use now" : "", t = busy || canDo(h, "test"), u = busy || canDo(h, "use");
+      return `<button class="b" ${t ? "disabled" : ""} title="${esc(t)}" onclick="testWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Test</button><button class="b" style="white-space:nowrap" ${u ? "disabled" : ""} title="${esc(u)}" onclick="useWifi(${i},'${esc(n).replace(/'/g, "\\'")}')">Use now</button>`; })()}
     ${(r.manage.wifi_remove || []).includes(n)
       ? `<span class="hint">${h.wifi.kept.includes(n) ? "the receiver kept it: none other proven for an hour" : "being removed…"}</span>`
       : `<button class="b" ${removeBlock(r, n) ? "disabled" : ""} title="${esc(removeBlock(r, n))}" onclick="delOther(${i},'${esc(n).replace(/'/g, "\\'")}')">Remove</button>`}</span></div>
-    <div class="hint wnote">${wifiWords(h.wifi, n, "on the receiver")} · set up on the receiver itself${removeBlock(r, n) ? `<br>Remove ${esc(n)}: ${esc(removeBlock(r, n))}` : ""}</div>`).join("");
+    <div class="hint wnote">${wifiAsOf(h.wifi)}${wifiWords(h.wifi, n, "on the receiver")} · set up on the receiver itself${removeBlock(r, n) ? `<br>Remove ${esc(n)}: ${esc(removeBlock(r, n))}` : ""}</div>`).join("");
 }
 function delOther(i, ssid) {
   const r = cfg.hub.receivers[i];
@@ -985,6 +1051,10 @@ function delOther(i, ssid) {
 }
 function drawWifiStates() {
   if (!cfg || !cfg.hub) return;
+  cfg.hub.receivers.forEach((r, i) => {
+    const el = document.getElementById(`rxsum-${i}`), t = rxSummary(r, i);
+    if (el && el.dataset.h !== t) { el.innerHTML = t; el.dataset.h = t; }
+  });
   cfg.hub.receivers.forEach((r, i) => ((r.manage && r.manage.wifi) || []).forEach((w, j) => {
     const b = document.getElementById(`wifidel-${i}-${j}`), why = document.getElementById(`wifiwhy-${i}-${j}`);
     const blk = removeBlock(r, w.ssid), bd = document.getElementById(`wifibadge-${i}-${j}`), bh = wifiBadge(rxLive[r.name], w.ssid, r);
@@ -1007,7 +1077,7 @@ function drawWifiStates() {
   });
   cfg.hub.receivers.forEach((r, i) => ((r.manage && r.manage.wifi) || []).forEach((w, j) => {
     const el = document.getElementById(`wifist-${i}-${j}`);
-    if (el) el.textContent = wifiState(r, w);
+    if (el) { const t = wifiState(r, w); if (el.dataset.h !== t) { el.innerHTML = t; el.dataset.h = t; } }
   }));
 }
 function wifiRows(r, i) {
@@ -1016,7 +1086,9 @@ function wifiRows(r, i) {
     ${ws.map((w, j) => `<div class="wrow">
       ${w._new ? `<span class="badge wbadge">New</span>` : `<span id="wifibadge-${i}-${j}">${wifiBadge(rxLive[r.name], w.ssid, r)}</span>`}
       <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)">
-      <input data-w="${i}:${j}:psk" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
+      <span class="wpsk"><input data-w="${i}:${j}:psk" type="password" value="${esc(w.psk || "")}" autocomplete="new-password"
+        placeholder="${w._new ? "password (blank: open network)" : w.open ? "open network (type one to set it)" : w.psk_state === "lost" ? "not delivered: type it again" : "kept on the receiver: type to replace"}">
+        <button class="b eye" title="Show what you're typing (a saved password is never shown: it's kept only on the receiver)" onclick="eye(this)">👁</button></span>
       <span class="wact">${w._new ? `<button class="b go" onclick="applyWifi(${i},${j})">Apply</button><button class="b" onclick="delWifi(${i},${j})">Cancel</button>`
         : `${prefBox(i, w.ssid)}<button class="b" id="wifitest-${i}-${j}" onclick="testWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Test</button><button class="b" id="wifiuse-${i}-${j}" style="white-space:nowrap" onclick="useWifi(${i},'${esc(w.ssid).replace(/'/g, "\\'")}')">Use now</button><button class="b" id="wifidel-${i}-${j}" onclick="delWifi(${i},${j},true)">Remove</button>`}</span></div>
       ${w._new ? "" : `<div class="hint wnote"><span id="wifist-${i}-${j}">${wifiState(r, w)}</span><br><span id="wifiwhy-${i}-${j}"></span></div>`}`).join("")}
@@ -1030,6 +1102,7 @@ function addRx() {
   if (!cfg.hub.rx_port) cfg.hub.rx_port = cfg.hub.port + 1;
   if (!cfg.hub.control_port) cfg.hub.control_port = cfg.hub.port + 30;
   cfg.hub.receivers.push({name: "rx-" + (cfg.hub.receivers.length + 1), label: "", passphrase: newPassphrase(), max: 0});
+  rxOpen.add(cfg.hub.receivers.length - 1);
   drawRxCfg();
 }
 // No one-way streets: each of these says how the receiver gets back.
@@ -1038,7 +1111,7 @@ function delRx(i) {
   if (!confirm(`Delete ${r.name}? It is cut off when you Save. ` + (r.hub_key
       ? "It then asks to join again by itself, and shows at the top of the dashboard marked as the deleted one: Approve brings it back."
       : "It isn't managed from here, so it can only come back by running the join command on it."))) return;
-  collect(); cfg.hub.receivers.splice(i, 1); drawRxCfg();
+  collect(); cfg.hub.receivers.splice(i, 1); rxOpen = new Set([...rxOpen].filter(x => x !== i).map(x => x > i ? x - 1 : x)); drawRxCfg();
 }
 function newRxPass(i) {
   const r = cfg.hub.receivers[i];
@@ -1068,7 +1141,7 @@ function moveOut(i, d) {
   drawOutCfg();
 }
 
-function setMsg(t, cls = "") { const m = $("#msg"); m.textContent = t; m.className = cls; }
+function setMsg(t, cls = "") { for (const m of [$("#msg"), $("#msg2")]) if (m) { m.textContent = t; m.className = cls; } }
 let savedCtl = null;
 async function saveCfg() {
   collect();
@@ -1079,7 +1152,11 @@ async function saveCfg() {
                `A receiver not managed from here can't be told, so ${savedCtl} stays open for it. Carry on?`)) return;
   try {
     await api("/api/config", {method: "POST", body: JSON.stringify(cfg, (k, v) => k === "_new" ? undefined : v)});
-    for (const r of cfg.hub.receivers) for (const w of (r.manage && r.manage.wifi) || []) delete w._new;
+    for (const r of cfg.hub.receivers) for (const w of (r.manage && r.manage.wifi) || []) {
+      if (w.psk) { w.psk_state = "sending"; delete w.open; }
+      else if (w._new) w.open = true;
+      delete w._new; delete w.psk;                 // typed passwords aren't kept here either
+    }
     savedCtl = cfg.hub.control_port;
     // Receivers need the hub: saying "applied" while it's off would hide that
     // nothing is listening for them (BATC box, 22 Dec 2026).
