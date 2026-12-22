@@ -703,6 +703,7 @@ function drawRxCfg() {
       <div><label>Locator<input data-rx="${i}" data-m="locator" value="${esc(r.manage?.locator || "")}" placeholder="e.g. IO91XK"></label></div>
       <div><label>SRT latency ms (blank = its own)<input data-rx="${i}" data-m="srt_latency" type="number" min="20" max="8000" value="${r.manage?.srt_latency ?? ""}"></label></div>
       <div style="align-self:end"><button class="b" onclick="newRxKey(${i})">New hub key</button></div>
+      ${wifiRows(r, i)}
       <details class="wide"><summary class="hint" style="cursor:pointer">Its settings by hand (instead of the join command)</summary>
         <pre class="log" style="display:block">${esc(rxConf(r))}</pre></details>` : ""}
     </div>`).join("") : `<div class="none">No remote receivers.</div>`;
@@ -754,6 +755,32 @@ function collectRx() {
     const r = cfg.hub.receivers[+el.dataset.rx];
     r[el.dataset.f] = el.type === "number" ? Number(el.value) : el.dataset.f === "name" ? el.value.trim().toLowerCase() : el.value.trim();
   });
+  document.querySelectorAll("#rxCfg [data-w]").forEach(el => {
+    const [i, j, f] = el.dataset.w.split(":"), w = cfg.hub.receivers[+i].manage.wifi[+j];
+    w[f] = f === "ssid" ? el.value.trim() : el.value;
+  });
+}
+function addWifi(i) {
+  collect();
+  const m = cfg.hub.receivers[i].manage = cfg.hub.receivers[i].manage || {};
+  m.wifi = m.wifi || [];
+  if (m.wifi.length < 8) m.wifi.push({ssid: "", psk: ""});
+  drawRxCfg();
+}
+function delWifi(i, j) {
+  collect();
+  cfg.hub.receivers[i].manage.wifi.splice(j, 1);
+  drawRxCfg();
+}
+function wifiRows(r, i) {
+  const ws = (r.manage && r.manage.wifi) || [];
+  return `<div class="wide"><label>Wi-Fi networks, first preferred (Save sends them, passwords encrypted)</label>
+    ${ws.map((w, j) => `<div style="display:flex;gap:6px;margin:4px 0">
+      <input data-w="${i}:${j}:ssid" value="${esc(w.ssid)}" placeholder="network name (SSID)">
+      <input data-w="${i}:${j}:psk" type="password" value="${esc(w.psk || "")}" placeholder="password (blank: open network)" autocomplete="new-password">
+      <button class="b" onclick="delWifi(${i},${j})">Remove</button></div>`).join("")}
+    <button class="b" onclick="addWifi(${i})">+ Wi-Fi network</button>
+    <div class="hint">The receiver keeps the network it was set up on as well, and joins whichever known one is in range. If it can't reach this hub for 3 minutes, it tries the next one in range, the last that worked first, so a wrong entry can't strand it. Needs Raspberry Pi OS Bookworm or later.</div></div>`;
 }
 function addRx() {
   collect();

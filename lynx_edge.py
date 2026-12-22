@@ -43,7 +43,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.20.0"
+VERSION = "0.21.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -196,6 +196,16 @@ def validate_hub(h: dict) -> None:
         if hk and m.get("freq_khz"):
             if not (0 < int(m.get("freq_khz") or 0) < 100_000_000 and 0 < int(m.get("sr") or 0) < 100_000):
                 raise ValueError(f"Remote receiver {n}: frequency and symbol rate (or bandwidth) must both be set")
+            wifi = m.get("wifi")
+            if wifi is not None:
+                if not isinstance(wifi, list) or len(wifi) > 8:
+                    raise ValueError(f"Remote receiver {n}: at most 8 Wi-Fi networks")
+                for w in wifi:
+                    ssid, psk = str(w.get("ssid", "")), str(w.get("psk", "") or "")
+                    if not 1 <= len(ssid.encode()) <= 32:
+                        raise ValueError(f"Remote receiver {n}: a Wi-Fi network name must be 1 to 32 characters")
+                    if psk and not (8 <= len(psk) <= 63 and psk.isascii()):
+                        raise ValueError(f"Remote receiver {n}: Wi-Fi password for {ssid} must be 8 to 63 characters")
             lat = m.get("srt_latency")
             if lat not in (None, "") and not 20 <= int(lat) <= 8000:
                 raise ValueError(f"Remote receiver {n}: SRT latency must be 20 to 8000 ms, or blank")
@@ -1159,7 +1169,7 @@ class Hub(Supervised):
 # the hub from its control port. Versions are the time a change was saved,
 # so the newest change wins whichever side made it.
 RX_CFG_MAGIC, RX_UPD_MAGIC = "LYNXCFG1", "LYNXUPD1"
-RX_MANAGE_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency")
+RX_MANAGE_FIELDS = ("freq_khz", "sr", "name", "locator", "srt_latency", "wifi")
 _rx_sent = {}            # name -> when settings were last sent
 _rx_update = {}          # name -> {"v", "ref", "until", "from_ver", "result"}
 
@@ -1175,7 +1185,21 @@ def rx_settings_body(rx: dict) -> dict:
             "name": str(m.get("name", "") or ""), "locator": str(m.get("locator", "") or "")}
     if m.get("srt_latency") not in (None, ""):
         body["srt_latency"] = int(m["srt_latency"])
+    if isinstance(m.get("wifi"), list) and rx.get("hub_key"):
+        # Its Wi-Fi networks, first preferred. Passwords encrypted with the
+        # hub key; the packet's signature covers them as well.
+        body["wifi"] = [{"ssid": w["ssid"], **({"psk": _wifi_seal(rx["hub_key"], w["psk"])} if w.get("psk") else {})}
+                        for w in m["wifi"]]
     return body
+
+
+def _wifi_seal(key: str, psk: str) -> dict:
+    enc = hmac.new(key.encode(), b"lynx-wifi-enc", hashlib.sha256).digest()
+    nonce, plain = secrets.token_bytes(16), psk.encode()
+    stream = b""
+    while len(stream) < len(plain):
+        stream += hmac.new(enc, nonce + (len(stream) // 32).to_bytes(4, "big"), hashlib.sha256).digest()
+    return {"n": nonce.hex(), "ct": bytes(a ^ b for a, b in zip(plain, stream)).hex()}
 
 
 def stamp_receivers(old: dict, new: dict) -> None:
