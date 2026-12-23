@@ -198,7 +198,8 @@ function fmtRate(r) {
   const k = +m[1];
   return k >= 1000 ? (k / 1000).toFixed(2) + " Mb/s" : Math.round(k) + " kb/s";
 }
-const COL = {live:"#22c55e", waiting:"#f59e0b", retrying:"#ef4444", stopped:"#5b5b66"};
+const COL = {live:"#22c55e", waiting:"#f59e0b", retrying:"#ef4444", stopped:"#5b5b66", absent:"#5b5b66"}
+const STATE = {absent: "programme off"};      // otherwise the state's own name;
 const openLogs = new Set();
 let cfg = null, progs = [];
 
@@ -286,7 +287,7 @@ function drawDiagram(st) {
     s += box(620, y - 36, 220, 72, o.name, `${o.engine || "ffmpeg"} ← udp 127.0.0.1:${o.fan_port}`,
              fmtMedia(o.media.out, true) || o.detail, c);
     s += wire(840, y, 900, y, c, o.bitrate ? fmtRate(o.bitrate) : "", o.state !== "live");
-    const st2 = (o.mode === "listener" && o.state === "waiting") ? "WAITING FOR VIEWER" : o.state.toUpperCase();
+    const st2 = (o.mode === "listener" && o.state === "waiting") ? "WAITING FOR VIEWER" : (STATE[o.state] || o.state).toUpperCase();
     // An SRT output to this box's own hub (127.0.0.1, publish:NAME) is a
     // feed into Public viewing, whichever Lynx-Edge on the box runs it.
     const pub = o.type === "srt" && o.mode !== "listener" && /^127\.0\.0\.1:/.test(o.target || "")
@@ -312,7 +313,7 @@ function card(p, isInput) {
            <button class="b" onclick="act('/api/output/${k}/restart')">Restart</button>`
         : `<button class="b go" onclick="act('/api/output/${k}/start')">Start</button>`);
   return `<div class="card ${p.state}" id="card-${k}">
-    <h3>${esc(p.name)} <span class="badge ${p.state}">${p.state}</span></h3>
+    <h3>${esc(p.name)} <span class="badge ${p.state}">${STATE[p.state] || p.state}</span></h3>
     <div class="meta">${esc(p.target)}${p.detail ? " · " + esc(p.detail) : ""}</div>
     <div class="stats">
       <div><b>${esc(fmtRate(p.bitrate))}</b><small>Bitrate</small></div>
