@@ -454,7 +454,8 @@ LynxEdgeState ::= TEXTUAL-CONVENTION
     DESCRIPTION
         "live: data flowing. waiting: running, no data yet (no input, or a
         listener with nobody connected). retrying: stopped by itself and
-        about to try again. stopped: switched off."
+        about to try again. stopped: switched off, or an output whose one
+        programme the repeater is not sending."
     SYNTAX      INTEGER { live(1), waiting(2), retrying(3), stopped(4) }
 
 lynxEdgeInputState OBJECT-TYPE

@@ -40,7 +40,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.17.1"
+VERSION = "0.17.2"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -458,6 +458,8 @@ class Supervised:
         self.media_sig = None
         self.stdin_pipe = False     # True: keep a pipe to the process for commands
         self.on_line = None         # callback(line) -> True if it consumed the line
+        self.absent_since = None    # its programme missing from the stream since then
+        self.hold = ""              # why it is held: wanted, but with nothing to send
 
     def add_log(self, line: str) -> None:
         self.log.append(time.strftime("%H:%M:%S ") + redact(line))
@@ -479,8 +481,19 @@ class Supervised:
         if not self.want:
             self.start()
             return
+        if self.hold:
+            return                  # nothing to restart: it starts when it can
         self.manual = True
         self._kill()
+
+    def set_hold(self, why: str) -> None:
+        """Stop sending, without counting a restart, until set_hold("")."""
+        if why == self.hold:
+            return
+        self.hold = why
+        if why:
+            # Not waited for: the fan-out calls this, and feeds the others.
+            threading.Thread(target=self._kill, daemon=True).start()
 
     def _kill(self) -> None:
         p = self.proc
@@ -494,6 +507,13 @@ class Supervised:
     def _loop(self) -> None:
         backoff = 1
         while self.want:
+            if self.hold:
+                self.add_log(self.hold)
+                while self.want and self.hold:
+                    time.sleep(0.1)
+                self.manual, backoff = False, 1
+                self.add_log("starting again" if self.want else "stopped")
+                continue
             try:
                 with lock:
                     cmd = self.cmd_fn()
@@ -515,6 +535,8 @@ class Supervised:
                 self._sleep(10)
                 continue
             self.started = time.time()
+            if self.hold or not self.want:
+                self._kill()        # held or stopped while it was starting
             self.media, self._section = {"in": {}, "out": {}}, None
             self._read(self.proc.stderr)
             rc = self.proc.wait()
@@ -524,6 +546,8 @@ class Supervised:
             if not self.want:
                 self.add_log("stopped")
                 break
+            if self.hold:
+                continue
             if self.manual:
                 self.manual, backoff = False, 0
                 self.add_log("restarting")
@@ -609,6 +633,8 @@ class Supervised:
         age = time.time() - self.stats["updated"] if self.stats else None
         if not self.want:
             state = "stopped"
+        elif self.hold:
+            state = "absent"
         elif alive and age is not None and age < 5:
             state = "live"
         elif alive:
@@ -643,6 +669,7 @@ class Fanout:
         self.port, self.kbps, self.last = port, 0.0, 0.0
         self.targets = []
         self.on_change = None
+        self.on_second = None   # called every second, with or without a feed
         self.known = None       # the settled layout, kept across gaps in the feed
         self._reset()
         threading.Thread(target=self._run, name="fanout", daemon=True).start()
@@ -696,6 +723,18 @@ class Fanout:
                     self.kbps = 0.0
                 count, t0 = 0, now
                 self._check(now)
+                if self.on_second:
+                    try:
+                        self.on_second(now)
+                    except Exception:
+                        pass                         # the feed goes on regardless
+
+    def carries(self, prog: int, now: float):
+        """Is the programme in the stream? None while that isn't known: no
+        feed, or its tables still arriving after a gap."""
+        if not self.pmt_pids or now < self.settle_until or now - self.last > 3:
+            return None
+        return prog in self.pmt_pids.values()
 
     def _check(self, now: float) -> None:
         """Once the layout has settled, compare it with the last one we knew."""
@@ -827,7 +866,7 @@ def copy_media(o: dict, sm: dict) -> dict:
         return sm
     p = next((x for x in progs if x["number"] == n), None)
     if p is None:
-        return sm
+        return {}                               # switched off: not programme 1's codecs
     if n == progs[0]["number"]:                 # the one sm describes, sizes and all
         return {k: v for k, v in sm.items() if k != "programmes"}
     m = {}
@@ -866,6 +905,39 @@ def _stream_changed(old: tuple, new: tuple) -> None:
     for p in redo:
         if p.want:
             p.restart()
+
+
+ABSENT_S = 10.0         # a programme missing this long, from a live feed, is off
+
+
+def hold_absent(now: float) -> None:
+    """Hold each copy of one programme while the stream doesn't carry that
+    programme (Lynx-Tx's programme 2 switched off, 23 Dec 2026). zap went on
+    sending the tables and the time without it, so the public viewing hub and
+    the Zgemma took gb3oo-2 for a live stream. With no feed at all, nothing
+    changes: a dropout says nothing about what the repeater sends."""
+    # Never wait for the lock: this runs on the fan-out's thread, and the lock
+    # is held while the hub is compiled after an update. Next second will do.
+    if not lock.acquire(blocking=False):
+        return
+    try:
+        copies = {o["id"]: int(o.get("programme", 0) or 0) if tsp_copy(o) else 0
+                  for o in cfg["outputs"]}
+        procs = dict(outputs)
+    finally:
+        lock.release()
+    for oid, p in procs.items():
+        prog = copies.get(oid, 0)
+        there = meter.carries(prog, now) if prog else True
+        if there is None:
+            p.absent_since = None
+        elif there:
+            p.absent_since = None
+            p.set_hold("")
+        else:
+            p.absent_since = p.absent_since or now
+            if now - p.absent_since >= ABSENT_S:
+                p.set_hold(f"programme {prog} is not in the stream: not sending until it is back")
 
 
 def update_targets() -> None:
@@ -1433,7 +1505,7 @@ class SnmpAgent:
 
 
 SNMP_BASE = (1, 3, 6, 1, 4, 1, 8072, 9999, 1, 4)     # lynxEdge in mibs/LYNX-MIB.txt
-STATE_NUM = {"live": 1, "waiting": 2, "retrying": 3, "stopped": 4}
+STATE_NUM = {"live": 1, "waiting": 2, "retrying": 3, "stopped": 4, "absent": 4}
 snmp_agent = None
 
 
@@ -1459,7 +1531,7 @@ def snmp_values() -> dict:
         b + (9, 0): ("string", VERSION),
         b + (10, 0): ("gauge", int(time.time() - STARTED)),
         b + (11, 0): ("gauge", free_mb),
-        b + (12, 0): ("gauge", sum(1 for o in enabled if o["state"] != "live")),
+        b + (12, 0): ("gauge", sum(1 for o in enabled if o["state"] not in ("live", "absent"))),
     }
     for n, o in enumerate(outs, 1):
         row = {1: ("integer", n), 2: ("string", o["name"]), 3: ("string", o["key"]),
@@ -1522,7 +1594,7 @@ def snmp_box_values(b: tuple) -> dict:
                 v[b + (30, 1, col, f)] = val
             continue
         inp, outs = st["input"], st["outputs"]
-        down = sum(1 for o in outs if o["enabled"] and o["state"] != "live")
+        down = sum(1 for o in outs if o["enabled"] and o["state"] not in ("live", "absent"))
         outs_down += down
         if inp["state"] != "live":
             feeds_down += 1
@@ -1596,6 +1668,7 @@ async def lifespan(_app):
     global meter
     meter = Fanout(METER_PORT)
     meter.on_change = _stream_changed
+    meter.on_second = hold_absent
     update_targets()
     ingest.name = cfg["input"].get("name") or "Input"
     ingest.start()
