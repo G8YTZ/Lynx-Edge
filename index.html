@@ -548,6 +548,10 @@ async function joinAct(id, action) {
         !confirm(`Give ${body.replaces} to this card? The card that has it now is cut off (it can no longer send as ${body.replaces}).`)) return;
     if (cfg && cfg.hub && !document.querySelector(`#join-${id} [data-j=name]`).readOnly && cfg.hub.receivers.some(r => r.name === body.name) &&
         !confirm(`${body.name} is already here. Give it to this receiver, with a new passphrase and hub key?`)) return;
+    // A typo here is fixed for good (rx-g8xzd went in as owner G4XZD, 23 Dec 2026).
+    const ownerSlug = String(body.owner || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    if (ownerSlug && body.name && !body.name.includes(ownerSlug) &&
+        !confirm(`The stream name ${body.name} doesn't contain the owner's callsign ${String(body.owner).toUpperCase()}. Is the callsign right? OK approves as it is.`)) return;
   } else if (!confirm("Refuse this receiver?")) return;
   try {
     await api(`/api/hub/join/${id}/${action}`, {method: "POST", body: JSON.stringify(body)});
@@ -905,7 +909,8 @@ function drawRxCfg() {
         <button class="b" style="white-space:nowrap" onclick="rxShow(${i})">${rxShown.has(i) ? "Hide" : "Show"}</button></span></label></div>
       <div><label>Viewer limit (0 = none)<input data-rx="${i}" data-f="max" type="number" min="0" value="${r.max || 0}"></label></div>
       <div style="align-self:end"><button class="b" onclick="newRxPass(${i})">New passphrase</button>
-        <button class="b" onclick="delRx(${i})">Delete</button></div>
+        <button class="b" onclick="delRx(${i})">Delete</button>
+        ${r.owner ? `<button class="b" onclick="correctCall(${i})">Correct callsign</button>` : ""}</div>
       <div class="wide hint" id="rxhint-${i}">${rxHint(r)}</div>
       <div class="wide" id="rxrc-${i}">${rxRecDetail(r)}</div>
       <div class="wide"><label style="display:flex;align-items:center;gap:6px;text-transform:none;font-size:14px;color:var(--text)">
@@ -1352,6 +1357,21 @@ function clearPagePass() {
   if (!confirm("Take the page password off? Other machines that can reach this page then need none.")) return;
   cfg.http_password_clear = true; cfg.http_password_set = false; $("#pagePass").value = "";
   setMsg("Password off once you Save", "ok");
+}
+async function correctCall(i) {
+  const r = cfg.hub.receivers[i];
+  const call = (prompt(`The right callsign for ${r.name}'s owner (now ${r.owner}):`) || "").trim().toUpperCase();
+  if (!call) return;
+  const base = "rx-" + call.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const rename = r.name !== base && !r.name.startsWith(base + "-");
+  if (!confirm(`Owner ${r.owner} becomes ${call}` + (rename
+      ? `, and ${r.name} gets a name from ${call} (${base} or the next free one). The receiver picks up its new name by itself within a few minutes; viewers' presets need the new name.`
+      : `. Its name ${r.name} stays.`) + ` Any Enigma code filed under ${r.owner} moves to ${call} too. Unsaved changes on this page are lost.`)) return;
+  try {
+    const x = await api(`/api/hub/correct/${encodeURIComponent(r.name)}`, {method: "POST", body: JSON.stringify({call})});
+    setMsg(`${x.name}: owner ${x.owner}` + (x.renamed ? ", new name: it comes back under it within a few minutes" : "") + (x.code_moved ? "; Enigma code moved" : ""), "ok");
+    loadCfg();
+  } catch (e) { setMsg(e.message, "err"); }
 }
 function delRx(i) {
   const r = cfg.hub.receivers[i];

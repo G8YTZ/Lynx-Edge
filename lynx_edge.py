@@ -45,7 +45,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.35.0"
+VERSION = "0.35.1"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -147,6 +147,9 @@ def check_join_code(old: dict, new: dict) -> None:
         e["call"] = call
 
 
+_correcting = set()     # hub keys (or names) whose owner and name Correct callsign is changing
+
+
 def keep_owners(old: dict, new: dict) -> None:
     """A receiver's owner can't be changed on the page: only set once, where
     none was set (one approved before owners were kept)."""
@@ -156,6 +159,8 @@ def keep_owners(old: dict, new: dict) -> None:
     # only its town and locator are the member's to change.
     named = {r["hub_key"]: r["name"] for r in old.get("receivers", []) if r.get("hub_key") and r.get("owner")}
     for rx in new.get("receivers", []):
+        if (rx.get("hub_key") or rx.get("name")) in _correcting:
+            continue                    # Correct callsign: the admin is putting owner and name right
         if rx.get("hub_key") in named and rx.get("name") != named[rx["hub_key"]]:
             raise ValueError(f"{named[rx['hub_key']]}: a member's receiver keeps the name the hub gave it")
         # Checked on saving, not on loading: a config from before must still start.
@@ -3246,6 +3251,63 @@ def api_rx_update(name: str, ref: str = "remote-rx-hub"):
                         "from_ver": (p.get("rx_ver") or p.get("rx_stray_ver") or "")[4:], "result": None, "sent": 0}
     hub.add_log(f"receiver {name}: asked to update to {ref}")
     return {"ok": True}
+
+
+def correct_callsign(name: str, call: str) -> dict:
+    """Put right a receiver's owner callsign typed wrongly at Approve (Ian's
+    rx-g8xzd went in as owner G4XZD, 23 Dec 2026), and its name with it
+    where the name came from the wrong callsign. Owner and name are fixed
+    for everyone else; only this page's admin can do this.
+
+    A new name reaches a managed receiver by itself: its stream is refused
+    under the old name, and within a few minutes it asks to join again,
+    signed with its hub key, and is let back in under the new one. Viewers
+    (Zgemma presets) need the new name. A member's Enigma code filed under
+    the wrong callsign moves to the right one, once no other receiver is
+    left under the wrong callsign, so the member's next card is right too."""
+    call = str(call or "").strip().upper()
+    if not CALL_RE.match(call):
+        raise ValueError("a callsign, such as G8XZD")
+    new = json.loads(json.dumps(cfg))
+    h = new.setdefault("hub", {})
+    rx = next((r for r in h.get("receivers", []) if r.get("name") == name), None)
+    if rx is None:
+        raise LookupError(f"no receiver called {name}")
+    was = str(rx.get("owner") or "")
+    base = "rx-" + re.sub(r"[^a-z0-9]+", "-", call.lower()).strip("-")
+    rename = name != base and not name.startswith(base + "-")
+    if rename and not rx.get("hub_key"):
+        raise ValueError(f"{name} isn't managed from here, so it can't be told a new name: "
+                         "Delete it and run the join command on it again")
+    new_name = member_rx_name(h, call) if rename else name
+    if was == call and not rename:
+        raise ValueError(f"{name} already belongs to {call}")
+    rx["owner"], rx["name"] = call, new_name
+    moved = False
+    if was and was != call and not any(r.get("owner") == was for r in h.get("receivers", [])):
+        for e in h.get("member_codes") or []:
+            if str(e.get("call", "")).upper() == was:
+                e["call"], moved = call, True
+    tag = rx.get("hub_key") or new_name
+    _correcting.add(tag)
+    try:
+        apply_config(new)
+    finally:
+        _correcting.discard(tag)
+    hub.add_log(f"receiver {name}: owner corrected {was or '(none)'} to {call}"
+                + (f", renamed {new_name} (it rejoins under it by itself within a few minutes)" if rename else "")
+                + (f"; {was}'s Enigma code is now {call}'s" if moved else ""))
+    return {"name": new_name, "owner": call, "renamed": rename, "code_moved": moved}
+
+
+@app.post("/api/hub/correct/{name}")
+def api_correct(name: str, a: dict = Body(default={})):
+    try:
+        return correct_callsign(name, a.get("call", ""))
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/hub/forget/{name}")
