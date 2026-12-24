@@ -45,7 +45,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.35.1"
+VERSION = "0.36.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1758,6 +1758,76 @@ def stamp_receivers(old: dict, new: dict) -> None:
         rx["manage"] = m
 
 
+def keep_owner_tuning(old: dict, new: dict) -> None:
+    """This page saves everything it was given when it was opened. If a
+    receiver's owner has retuned it since, saving something else must not
+    quietly put the old tuning back: where the page still has a tuning from
+    before the owner's change, the owner's stays. One typed here still wins."""
+    before = {r.get("name"): r.get("manage") or {} for r in old.get("receivers", [])}
+    for rx in new.get("receivers", []):
+        om, m = before.get(rx.get("name")) or {}, rx.get("manage") or {}
+        was = om.get("owner_tune")
+        m.pop("owner_tune", None)
+        if not isinstance(was, dict) or not m.get("freq_khz"):
+            continue
+        mine = [int(m.get("freq_khz") or 0), int(m.get("sr") or 0)]
+        if int(m.get("v", 0) or 0) < int(was["v"]) and mine in was["before"]:
+            m["freq_khz"], m["sr"] = om["freq_khz"], om["sr"]
+        if [int(m["freq_khz"]), int(m["sr"] or 0)] == [int(om["freq_khz"]), int(om["sr"])]:
+            m["owner_tune"] = was
+
+
+# What a tuner can be set to. The tuner's own frequency: a converter in front
+# of it isn't allowed for. A Knucker's second number is its bandwidth in kHz.
+TUNE_KHZ = (50_000, 2_500_000)
+TUNE_SR = {"knucker": (125, 8000, "bandwidth", "kHz")}
+TUNE_SR_DVBS = (25, 27_500, "symbol rate", "kS/s")
+TUNE_EVERY = 5
+_tuned_at = {}
+
+
+def tune_receiver(name: str, freq_khz, sr, by: str) -> dict:
+    """Retune one receiver and nothing else, for its owner's page
+    (control/gate.py; Justin, 24 Dec 2026). The change goes out as any other
+    does: signed with its hub key, until its heartbeat says that it has it.
+    The hub's own process isn't touched, so no viewer notices. LookupError,
+    PermissionError or ValueError say why not, in words for the owner."""
+    by = str(by or "").strip().upper()
+    if not all(isinstance(x, int) and not isinstance(x, bool) for x in (freq_khz, sr)):
+        raise ValueError("The frequency and the other figure must be whole numbers.")
+    with lock:
+        rx = next((r for r in (cfg.get("hub") or {}).get("receivers", []) if r.get("name") == name), None)
+        if rx is None:
+            raise LookupError("The hub has no such receiver.")
+        if not by or str(rx.get("owner") or "").upper() != by:
+            raise PermissionError("Only its owner can change this receiver here.")
+        m = rx.get("manage") or {}
+        if not rx.get("hub_key") or not m.get("freq_khz"):
+            raise ValueError("This receiver isn't managed from the hub, so it can't be changed here.")
+        if not TUNE_KHZ[0] <= freq_khz <= TUNE_KHZ[1]:
+            raise ValueError(f"The frequency must be {TUNE_KHZ[0] // 1000} to {TUNE_KHZ[1] // 1000} MHz.")
+        lo, hi, what, unit = TUNE_SR.get(rx.get("tuner"), TUNE_SR_DVBS)
+        if not lo <= sr <= hi:
+            raise ValueError(f"The {what} must be {lo} to {hi} {unit}.")
+        now, had = [freq_khz, sr], [int(m["freq_khz"]), int(m["sr"])]
+        if now == had:
+            return {"v": int(m.get("v", 0) or 0), "changed": False}
+        if time.monotonic() - _tuned_at.get(name, -1e9) < TUNE_EVERY:
+            raise ValueError("It was changed a moment ago: wait a few seconds.")
+        v = max(int(time.time()), int(m.get("v", 0) or 0) + 1)
+        before = [had] + [x for x in (m.get("owner_tune") or {}).get("before", []) if x not in (had, now)]
+        rx["manage"] = {**m, "freq_khz": freq_khz, "sr": sr, "v": v, "owner_tune": {"v": v, "before": before[:20]}}
+        try:
+            save_config(cfg)
+        except OSError:
+            rx["manage"] = m
+            raise ValueError("The hub couldn't save the change.") from None
+        _tuned_at[name] = time.monotonic()
+        unit = TUNE_SR.get(rx.get("tuner"), TUNE_SR_DVBS)[3]
+    hub.add_log(f"receiver {name}: {by} set it to {freq_khz / 1000:.3f} MHz, {sr} {unit} (was {had[0] / 1000:.3f}, {had[1]})")
+    return {"v": v, "changed": True}
+
+
 def _rx_cfg_version(p: dict):
     v = (p.get("rx_cfg") or "")[4:].strip()
     return int(v) if v.isdigit() else None
@@ -1802,7 +1872,10 @@ def rx_manage_state(rx: dict, p: dict) -> dict:
                      if upd else None)}
     if not m.get("freq_khz"):
         st["state"] = "nothing to send"
-    elif (p.get("rx_cfg") or "") == "CFG -":
+        return st
+    # What it is set to, which its owner's page can change (tune_receiver).
+    st["set"] = {"freq_khz": int(m["freq_khz"]), "sr": int(m["sr"]), "tuner": rx.get("tuner") or ""}
+    if (p.get("rx_cfg") or "") == "CFG -":
         st["state"] = "the receiver has no key for this hub"
     elif have is None:
         st["state"] = "waiting for its heartbeat"
@@ -2305,6 +2378,7 @@ def apply_config(new: dict) -> None:
     keep_owners(cfg.get("hub") or {}, new.get("hub") or {})
     check_join_code(cfg.get("hub") or {}, new.get("hub") or {})
     typed = wifi_secrets_in(cfg.get("hub") or {}, new.get("hub") or {})
+    keep_owner_tuning(cfg.get("hub") or {}, new.get("hub") or {})
     stamp_receivers(cfg.get("hub") or {}, new.get("hub") or {})
     by = {r.get("name"): r for r in (new.get("hub") or {}).get("receivers", [])}
     for name, ssid, psk in typed:
@@ -3234,6 +3308,19 @@ def api_output(oid: str, action: str):
     else:
         raise HTTPException(400, "action must be start, stop or restart")
     return {"ok": True}
+
+
+@app.post("/api/hub/receiver/{name}/tune")
+def api_rx_tune(name: str, a: dict = Body(...)):
+    """For Lynx Control on this machine, which has checked who is asking."""
+    try:
+        return {"ok": True, **tune_receiver(name, a.get("freq_khz"), a.get("sr"), a.get("by"))}
+    except LookupError as e:
+        raise HTTPException(404, str(e.args[0]))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.post("/api/hub/receiver/{name}/update")

@@ -1430,6 +1430,12 @@ async function saveCfg() {
       delete w._new; delete w.psk;                 // typed passwords aren't kept here either
     }
     savedCtl = cfg.hub.control_port;
+    // As the hub has them now: an owner may have retuned one since this page was opened.
+    const now = await api("/api/config").catch(() => null);
+    for (const r of cfg.hub.receivers) {
+      const n = now && now.hub.receivers.find(x => x.name === r.name);
+      if (n && n.manage && r.manage) { r.manage.v = n.manage.v; r.manage.freq_khz = n.manage.freq_khz; r.manage.sr = n.manage.sr; }
+    }
     // Receivers need the hub: saying "applied" while it's off would hide that
     // nothing is listening for them (BATC box, 22 Dec 2026).
     if (!cfg.hub.enabled && (cfg.hub.receivers.length || cfg.hub.control_port))
