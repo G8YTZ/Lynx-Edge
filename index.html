@@ -1434,7 +1434,8 @@ async function saveCfg() {
     const now = await api("/api/config").catch(() => null);
     for (const r of cfg.hub.receivers) {
       const n = now && now.hub.receivers.find(x => x.name === r.name);
-      if (n && n.manage && r.manage) { r.manage.v = n.manage.v; r.manage.freq_khz = n.manage.freq_khz; r.manage.sr = n.manage.sr; }
+      if (n && n.manage && r.manage) { r.manage.v = n.manage.v; r.manage.freq_khz = n.manage.freq_khz; r.manage.sr = n.manage.sr;
+        for (const k of ["wifi", "wifi_remove", "wifi_pref", "wifi_use", "wifi_test"]) if (n.manage[k] !== undefined) r.manage[k] = n.manage[k]; }
     }
     // Receivers need the hub: saying "applied" while it's off would hide that
     // nothing is listening for them (BATC box, 22 Dec 2026).

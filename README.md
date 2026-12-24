@@ -177,6 +177,8 @@ In Config, under **Public viewing**, **+ Receiver** adds one with a new passphra
 
 **Owners retuning their own.** With Lynx Control (the `control-page` branch, a separate service) a member signs in to a web page with their Enigma code and changes their own receiver's frequency and symbol rate or bandwidth. It reaches this page as `POST /api/hub/receiver/NAME/tune`, which changes that receiver's tuning and nothing else, disturbs no viewer, and is noted in the log. If this page was open meanwhile, Save here doesn't put the old tuning back; a tuning typed here still wins.
 
+**Owners looking after their own Wi-Fi.** The same page lets a member give their receiver up to three networks: add one, change its password, test it, move to it or remove it (`POST /api/hub/receiver/NAME/wifi`). The receiver must be connected. A password goes the way of one typed here: held in memory until the receiver has it, sent encrypted with its hub key, never on disk, never shown again. A network can't be removed, nor the password of the one in use changed, unless another has reached the hub for an hour without a break. Save on this page keeps whatever an owner has changed since it was opened.
+
 **Managing it from a repeater's Lynx instead.** The Lynx subscribes to the receiver on the control port through `lynx_hub_bridge.py` (in the Lynx receiver's repository, `docs/HUB.md`), with the settings signed by the key the two share. The hub passes them on but never holds that key.
 
 **Viewer limits:** The overall limit caps every stream on the hub together. A repeater's own limit (this box's, or `gb3oo:20` in the list) covers all its streams: the whole one and each programme's (`gb3oo-1`, `gb3oo-2`) count together. So 30 overall and 20 on each repeater does what it says.

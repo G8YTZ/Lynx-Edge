@@ -45,7 +45,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.36.0"
+VERSION = "0.37.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1828,6 +1828,227 @@ def tune_receiver(name: str, freq_khz, sr, by: str) -> dict:
     return {"v": v, "changed": True}
 
 
+# ---------------------------------------------------------------- owners' Wi-Fi
+# The same as this page's own Wi-Fi rows, for a receiver's owner on Lynx
+# Control (Justin, 24 Dec 2026: "essentially make these things self-service"):
+# three networks, one thing at a time, and never anything that could leave the
+# receiver with no way back. The receiver makes the last two checks itself too.
+OWNER_NETWORKS = 3
+WIFI_EVERY = 1
+WIFI_BUSY = 240          # seconds a Use or Test may take before another is let through
+_wifi_at = {}
+
+
+def _wifi_live(name: str):
+    """What the receiver itself says of its Wi-Fi now, or None if it isn't heard."""
+    at, v = _rx_wifi_seen.get(name, (0, None))
+    return v if v and time.time() - at <= 10 else None
+
+
+def _wifi_nets(m: dict, v) -> list:
+    """Every network it knows, the hub's own list first."""
+    out = [w["ssid"] for w in m.get("wifi") or [] if w.get("ssid")]
+    return out + [n for n in (v or {}).get("have") or [] if n not in out]
+
+
+def _wifi_doing(m: dict, v):
+    """A Use or Test asked for and not finished yet: (what, network)."""
+    asks = [(int(m[k].get("at", 0) or 0), what, m[k].get("ssid")) for k, what in (("wifi_use", "use"), ("wifi_test", "test"))
+            if isinstance(m.get(k), dict)]
+    if not asks:
+        return None
+    at, what, ssid = max(asks)
+    now, last = time.time(), (v or {}).get("last") or {}
+    if now - at > WIFI_BUSY or (last.get("ssid") == ssid and now - last.get("ago", 1e9) >= at - 5
+                                and last.get("result") not in ("joined", "running")):
+        return None
+    return what, ssid
+
+
+def _wifi_only(v, ssid: str) -> bool:
+    """Whether taking this network away would leave none that has reached the
+    hub for an hour without a break (Justin's rule, 22 Dec 2026)."""
+    return not any((v.get("proven") or {}).get(n, 0) >= 3600 for n in v["have"] if n != ssid)
+
+
+def wifi_for_owner(rx: dict) -> dict:
+    """Its Wi-Fi in words a page can show. Names, never a password."""
+    m, name = rx.get("manage") or {}, rx.get("name")
+    v = _wifi_live(name)
+    seen = v or (_rx_wifi_seen.get(name, (0, None))[1] if time.time() - _rx_wifi_seen.get(name, (0, None))[0] <= 3600 else None)
+    why = ("" if v and "wk" in _rx_caps.get(name, set()) and v.get("proven") is not None
+           else "It needs a newer version before its Wi-Fi can be changed here." if v
+           else "The receiver isn’t connected, so its Wi-Fi can’t be changed just now.")
+    doing = _wifi_doing(m, v)
+    mine, nets = {w.get("ssid"): w for w in m.get("wifi") or []}, []
+    for n in _wifi_nets(m, seen):
+        w, has = mine.get(n) or {}, bool(seen) and n in seen["have"]
+        auth = ((seen or {}).get("auth") or {}).get(n) or ("ok" if ((seen or {}).get("proven") or {}).get(n) else "")
+        dbm = ((seen or {}).get("seen") or {}).get(n)
+        if doing and doing[1] == n:
+            state = {"use": "switching", "test": "testing"}[doing[0]]
+        elif seen and seen.get("now") == n:
+            state = "in use" if v else "last in use"
+        elif w.get("psk_state") == "lost":
+            state = "lost"
+        elif n in (m.get("wifi_remove") or []) and n not in mine:
+            state = "kept" if n in seen.get("kept", []) else "removing"
+        elif w and not has or w.get("psk_state") == "sending":
+            state = "sending"
+        elif auth == "failed":
+            state = "refused"
+        else:
+            tried = seen.get("last") or {}
+            nohub = (seen.get("tests") or {}).get(n) == "nohub" or (tried.get("ssid") == n and tried.get("result") in ("back", "nohub"))
+            state = "out of range" if dbm is None else "no hub" if nohub else "available" if auth == "ok" else "not tested"
+        nets.append({"ssid": n, "state": state, "dbm": dbm, "open": bool(w.get("open")),
+                     "on_it": has, "test": ((seen or {}).get("tests") or {}).get(n, ""),
+                     "keep": bool(v) and has and _wifi_only(v, n)})
+    last = dict((seen or {}).get("last") or {})
+    last.pop("detail", None)
+    return {"nets": nets, "room": len(nets) < OWNER_NETWORKS, "most": OWNER_NETWORKS, "why": why, "busy": bool(doing),
+            "last": last if last.get("ago", 1e9) < 3600 else None}
+
+
+def prefer_new_home(rx: dict) -> bool:
+    """A network that its owner moved it to, once it has reached the hub from
+    there, is the one it joins first at start-up. True if that is news."""
+    m, v = rx.get("manage") or {}, _wifi_live(rx.get("name"))
+    u, last = m.get("wifi_use") or {}, (v or {}).get("last") or {}
+    if not u.get("prefer") or not v or v["now"] != u["ssid"] or (last.get("what"), last.get("ssid"), last.get("result")) != ("use", u["ssid"], "hub"):
+        return False
+    old = _wifi_was(m)
+    u.pop("prefer")
+    if m.get("wifi_pref") != u["ssid"]:
+        m["wifi_pref"], m["v"] = u["ssid"], max(int(time.time()), int(m.get("v", 0) or 0) + 1)
+        m["owner_wifi"] = (list(m.get("owner_wifi") or []) + [{"v": m["v"], **old}])[-20:]
+    return True
+
+
+def _wifi_was(m: dict) -> dict:
+    return {"nets": [w.get("ssid") for w in m.get("wifi") or []], "remove": list(m.get("wifi_remove") or []),
+            "pref": m.get("wifi_pref")}
+
+
+def keep_owner_wifi(old: dict, new: dict, typed: list) -> None:
+    """As keep_owner_tuning, for Wi-Fi: Save on a page opened before the owner
+    changed something puts in what was changed on that page and nothing else."""
+    before = {r.get("name"): r.get("manage") or {} for r in old.get("receivers", [])}
+    retyped = {(n, s) for n, s, _ in typed}
+    for rx in new.get("receivers", []):
+        om, m = before.get(rx.get("name")) or {}, rx.get("manage") or {}
+        m.pop("owner_wifi", None)
+        for k in ("wifi_use", "wifi_test"):         # the later request is the one that counts
+            if isinstance(om.get(k), dict) and int(om[k].get("at", 0) or 0) > int((m.get(k) or {}).get("at", 0) or 0):
+                m[k] = om[k]
+        log_ = om.get("owner_wifi")
+        if not log_ or not m.get("freq_khz"):
+            continue
+        m["owner_wifi"] = log_
+        was = next((e for e in log_ if int(m.get("v", 0) or 0) < e["v"]), None)
+        if not was:
+            continue
+        ours, theirs = _wifi_was(om), {w.get("ssid") for w in m.get("wifi") or []}
+        gone = set(was["nets"]) - set(ours["nets"])
+        nets = [w for w in m.get("wifi") or [] if w.get("ssid") not in gone or (rx.get("name"), w.get("ssid")) in retyped]
+        nets += [dict(w) for w in om.get("wifi") or [] if w.get("ssid") not in was["nets"] and w.get("ssid") not in theirs]
+        if nets or m.get("wifi") is not None or om.get("wifi") is not None:
+            m["wifi"] = nets
+        if list(m.get("wifi_remove") or []) == was["remove"] and om.get("wifi_remove") is not None:
+            m["wifi_remove"] = om["wifi_remove"]
+        if m.get("wifi_pref") == was["pref"] and om.get("wifi_pref") is not None:
+            m["wifi_pref"] = om["wifi_pref"]
+
+
+def owner_wifi(name: str, do: str, ssid, psk, by: str, is_open=False) -> dict:
+    """One change to one receiver's Wi-Fi, for its owner. A password goes to
+    memory, as one typed on this page does, until the receiver has it."""
+    by, psk = str(by or "").strip().upper(), "" if psk is None else psk
+    if not isinstance(ssid, str) or not isinstance(psk, str) or do not in ("save", "remove", "use", "test"):
+        raise ValueError("The hub didn’t understand that.")
+    with lock:
+        rx = next((r for r in (cfg.get("hub") or {}).get("receivers", []) if r.get("name") == name), None)
+        if rx is None:
+            raise LookupError("The hub has no such receiver.")
+        if not by or str(rx.get("owner") or "").upper() != by:
+            raise PermissionError("Only its owner can change this receiver here.")
+        old = rx.get("manage") or {}
+        if not rx.get("hub_key") or not old.get("freq_khz"):
+            raise ValueError("This receiver isn’t managed from the hub, so it can’t be changed here.")
+        now = wifi_for_owner(rx)
+        if now["why"]:
+            raise ValueError(now["why"])
+        v, m = _wifi_live(name), json.loads(json.dumps(old))
+        known = _wifi_nets(m, v)
+        if do == "save":
+            ssid = ssid.strip()
+            if not 1 <= len(ssid.encode()) <= 32 or not ssid.isprintable():
+                raise ValueError("A network name is 1 to 32 characters.")
+            if bool(psk) == bool(is_open):
+                raise ValueError("Give its password, or say that it has none.")
+            if psk and not (8 <= len(psk) <= 63 and psk.isascii() and psk.isprintable()):
+                raise ValueError("A Wi-Fi password is 8 to 63 plain characters.")
+            if ssid not in known and len(known) >= OWNER_NETWORKS:
+                raise ValueError(f"It has {len(known)} networks already: remove one first.")
+            if v["now"] == ssid and _wifi_only(v, ssid):
+                raise ValueError("It’s using that network now and has no other proven one to fall back on, "
+                                 "so a mistake would cut it off. Add a second network first.")
+        elif ssid not in known:
+            raise ValueError("The receiver doesn’t have that network.")
+        elif do == "remove" and ssid in v["have"] and _wifi_only(v, ssid):
+            raise ValueError("That would leave no network that has reached the hub for an hour without a break.")
+        elif do in ("use", "test"):
+            if ssid not in v["have"]:
+                raise ValueError("The receiver doesn’t have that network yet: give it half a minute.")
+            if v["now"] == ssid:
+                raise ValueError("It’s on that network now.")
+        if do in ("use", "test", "remove") and now["busy"]:
+            raise ValueError("It’s still busy with the last thing you asked: wait for that to finish.")
+        if time.monotonic() - _wifi_at.get(name, -1e9) < WIFI_EVERY:
+            raise ValueError("It was changed a moment ago: wait a few seconds.")
+        at = int(time.time())
+        ver = max(at, int(old.get("v", 0) or 0) + 1)
+        if m.get("wifi") is None and v.get("v") is not None and do in ("save", "remove"):
+            # It holds networks from a list this hub no longer has: name them
+            # all, as the receiver drops what a new list leaves out.
+            m["wifi"] = [{"ssid": n} for n in v["have"]]
+        nets = [w for w in m.get("wifi") or [] if w.get("ssid") != ssid] if do in ("save", "remove") else m.get("wifi")
+        off = [n for n in m.get("wifi_remove") or [] if n in v["have"] and n != ssid]
+        if do == "save":
+            w = {"ssid": ssid, **({"open": True} if is_open else {"psk_state": "sending", "psk_at": at})}
+            i = next((i for i, x in enumerate(m.get("wifi") or []) if x.get("ssid") == ssid), len(nets))
+            nets.insert(i, w)
+        elif do == "remove":
+            if ssid in v["have"]:
+                off.append(ssid)
+            if m.get("wifi_pref") == ssid:
+                m["wifi_pref"] = ""
+        else:
+            m["wifi_" + do] = {"ssid": ssid, "at": at, **({"prefer": True} if do == "use" else {})}
+        if do == "save" and not m.get("wifi_pref") and v["now"]:
+            m["wifi_pref"] = v["now"]       # or the new one would be joined first at the next start
+        if nets is not None:
+            m["wifi"] = nets
+        if off or m.get("wifi_remove") is not None:
+            m["wifi_remove"] = off
+        m["v"], m["owner_wifi"] = ver, (list(old.get("owner_wifi") or []) + [{"v": ver, **_wifi_was(old)}])[-20:]
+        rx["manage"] = m
+        try:
+            save_config(cfg)
+        except OSError:
+            rx["manage"] = old
+            raise ValueError("The hub couldn’t save the change.") from None
+        if do in ("save", "remove"):
+            _psk_mem.pop((name, ssid), None)
+        if psk and do == "save":
+            _psk_mem[(name, ssid)] = {"psk": psk, "v": ver, "until": time.time() + WIFI_PSK_TTL}
+        _wifi_at[name] = time.monotonic()
+    said = {"save": "set the Wi-Fi network", "remove": "asked to remove the Wi-Fi network", "use": "asked it to use the Wi-Fi network",
+            "test": "asked it to test the Wi-Fi network"}[do]
+    hub.add_log(f"receiver {name}: {by} {said} {ssid!r}")
+    return {"v": ver}
+
+
 def _rx_cfg_version(p: dict):
     v = (p.get("rx_cfg") or "")[4:].strip()
     return int(v) if v.isdigit() else None
@@ -1875,6 +2096,7 @@ def rx_manage_state(rx: dict, p: dict) -> dict:
         return st
     # What it is set to, which its owner's page can change (tune_receiver).
     st["set"] = {"freq_khz": int(m["freq_khz"]), "sr": int(m["sr"]), "tuner": rx.get("tuner") or ""}
+    st["wifi"] = wifi_for_owner(rx)
     if (p.get("rx_cfg") or "") == "CFG -":
         st["state"] = "the receiver has no key for this hub"
     elif have is None:
@@ -1937,10 +2159,14 @@ def manage_receivers(snap: dict) -> None:
             continue
         if heard and p.get("rx_ver"):
             _rx_caps[name] = set(p["rx_ver"].split()[3:])
+        rx_wifi_last(name, p)           # noted for wifi_for_owner(), page open or not
         m = rx.get("manage") or {}
         have = _rx_cfg_version(p)
         if wifi_delivered(rx, have if heard else None):
             with lock:
+                save_config(cfg)
+        with lock:
+            if prefer_new_home(rx):
                 save_config(cfg)
         if heard and m.get("freq_khz") and have is not None and have < int(m.get("v", 0) or 0) \
                 and now - _rx_sent.get(name, 0) >= 5:
@@ -2379,6 +2605,7 @@ def apply_config(new: dict) -> None:
     check_join_code(cfg.get("hub") or {}, new.get("hub") or {})
     typed = wifi_secrets_in(cfg.get("hub") or {}, new.get("hub") or {})
     keep_owner_tuning(cfg.get("hub") or {}, new.get("hub") or {})
+    keep_owner_wifi(cfg.get("hub") or {}, new.get("hub") or {}, typed)
     stamp_receivers(cfg.get("hub") or {}, new.get("hub") or {})
     by = {r.get("name"): r for r in (new.get("hub") or {}).get("receivers", [])}
     for name, ssid, psk in typed:
@@ -3310,17 +3537,26 @@ def api_output(oid: str, action: str):
     return {"ok": True}
 
 
-@app.post("/api/hub/receiver/{name}/tune")
-def api_rx_tune(name: str, a: dict = Body(...)):
-    """For Lynx Control on this machine, which has checked who is asking."""
+def _for_owner(do):
     try:
-        return {"ok": True, **tune_receiver(name, a.get("freq_khz"), a.get("sr"), a.get("by"))}
+        return {"ok": True, **do()}
     except LookupError as e:
         raise HTTPException(404, str(e.args[0]))
     except PermissionError as e:
         raise HTTPException(403, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+# For Lynx Control on this machine, which has checked who is asking.
+@app.post("/api/hub/receiver/{name}/tune")
+def api_rx_tune(name: str, a: dict = Body(...)):
+    return _for_owner(lambda: tune_receiver(name, a.get("freq_khz"), a.get("sr"), a.get("by")))
+
+
+@app.post("/api/hub/receiver/{name}/wifi")
+def api_rx_wifi(name: str, a: dict = Body(...)):
+    return _for_owner(lambda: owner_wifi(name, a.get("do"), a.get("ssid"), a.get("psk"), a.get("by"), a.get("open") is True))
 
 
 @app.post("/api/hub/receiver/{name}/update")
