@@ -6,22 +6,23 @@ It is a separate program: the hub isn't changed or restarted. It reads the hub's
 
 ## Setting up
 
-On the hub's machine, with a UDP port that reaches it and that the hub doesn't use:
+On the hub's machine, as your normal user, with a UDP port that reaches it and that the hub doesn't use (9920):
 
 ```
-git clone -q -b control-page https://github.com/G8YTZ/Lynx-Edge.git ~/lynx-control
-python3 -m venv ~/lynx-control/venv
-~/lynx-control/venv/bin/pip install -q aioquic
+curl -fsSL https://raw.githubusercontent.com/G8YTZ/Lynx-Edge/control-page/control/install.sh | bash -s G8YTZ
+```
+
+The callsign is the admin's: it sees every receiver and every signed-in browser. It runs as the service `lynx-control`, which starts with the machine. Run the same line again to update it. To see what it's doing: `sudo journalctl -fu lynx-control`.
+
+The first time, print the hub's address and its certificates' fingerprints for the next five years:
+
+```
 ~/lynx-control/venv/bin/python3 ~/lynx-control/control/gate.py --list
 ```
 
-The last line prints the hub's address and its certificates' fingerprints for the next five years. Nothing in it is secret. Save it as `docs/control/hub.json`, beside the page (GitHub Pages serves `docs`). Then run it:
+Nothing in it is secret. Save it as `hub.json` beside the page, `docs/control/index.html`. The two files work from any https site; here GitHub Pages serves `docs`. Moving them to another address later means everyone signs in again.
 
-```
-~/lynx-control/venv/bin/python3 -u ~/lynx-control/control/gate.py --admin G8YTZ
-```
-
-`--admin` is the callsign that sees every receiver and every signed-in browser. Everything it keeps is in `~/.lynx-control`; lose `hub-key.pem` or `hub-certs.pem` and `hub.json` has to be made again.
+Everything it keeps is in `~/.lynx-control`; lose `hub-key.pem` or `hub-certs.pem` and `hub.json` has to be made again, so keep a copy, privately.
 
 ## Signing in
 
@@ -31,4 +32,4 @@ Safari can forget a site that hasn't been opened for a week: the member enters t
 
 ## Browsers
 
-Chrome, Edge or Firefox (current), or Safari 26.4 or later. The link itself has worked in Chrome, Firefox, Safari on a Mac and Safari on an iPhone; signing in has been tried in Chrome only so far.
+Chrome, Edge or Firefox (current), or Safari 26.4 or later. The link itself has worked in Chrome, Firefox, Safari on a Mac and Safari on an iPhone; so has signing in.
