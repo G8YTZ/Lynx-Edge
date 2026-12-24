@@ -1,8 +1,8 @@
 # Lynx Control (a test)
 
-A web page where members see their own remote receivers live and retune them, over one spare UDP port, with no web server.
+A web page where members see their own remote receivers live, retune them and look after their Wi-Fi, over one spare UDP port, with no web server.
 
-It is a separate program: the hub isn't changed or restarted. It reads the hub's status, its members' Enigma codes and its receivers' owners from this machine only, and never sends a code, a key, an address or anything about Wi-Fi to a page.
+It is a separate program: the hub isn't changed or restarted. It reads the hub's status, its members' Enigma codes and its receivers' owners from this machine only, and never sends a code, a key, an address or a Wi-Fi password to a page. The names of a receiver's Wi-Fi networks go to its owner only.
 
 ## Setting up
 
@@ -33,6 +33,16 @@ Safari can forget a site that hasn't been opened for a week: the member enters t
 ## Retuning
 
 **Change** on a receiver sets its frequency and symbol rate (a Knucker: bandwidth). Members can change only their own; the admin sees everybody's but also changes only their own here, and any on the hub's own page. The hub signs the change and sends it until the receiver confirms, or keeps it for a receiver that is off. It needs a hub from version 0.36.0; with an older one the page only shows.
+
+## Wi-Fi
+
+Open a receiver with its triangle. Under **Wi-Fi** are the networks it knows, up to three, with how each is doing. Its owner can add one, change its password, test it, move the receiver to it or remove it. The receiver has to be connected. At start-up it prefers the network it was last moved to successfully.
+
+- A test, or a move to a network that can't reach the hub, ends with the receiver back where it was, by itself, within about 3 minutes.
+- A network can't be removed, nor the password of the one in use changed, unless another has reached the hub for an hour without a break. The hub and the receiver both check.
+- A password goes to the hub over the page's encrypted link, stays in its memory until the receiver has it, and goes on encrypted with that receiver's key. It is never on the hub's disk or in a log, and nobody can read it back. If the hub restarts first, the page asks for it again.
+
+It needs a hub from version 0.37.0.
 
 ## Browsers
 

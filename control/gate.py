@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Lynx Control: members sign in, see their own receivers and retune them.
+"""Lynx Control: members sign in, see their own receivers and look after them.
 
-The one thing that it can change is a receiver's frequency and symbol rate or
-bandwidth, for its owner only. The admin sees everybody's but changes only
-their own here (the hub's own page changes any). A hub older than 0.36.0 can't
-take a change from here, so then it only shows.
+It can change a receiver's frequency and symbol rate or bandwidth, and its
+Wi-Fi networks, for its owner only. The admin sees everybody's but changes
+only their own here (the hub's own page changes any). A hub older than 0.36.0
+can't take a change from here, so then it only shows; tuning came with that
+and Wi-Fi with 0.37.0. Every rule about what may be changed is the hub's.
 
     page in a browser <--WebTransport, one UDP port--> this <--loopback--> Lynx-Edge
 
@@ -17,7 +18,9 @@ ports.
 It is a program of its own, on a port of its own. It asks this machine's
 Lynx-Edge for its status, as the dashboard does, only while a page is open,
 and passes on the fields in receiver() and nothing else: no viewer's or
-receiver's address, no Wi-Fi, no key.
+receiver's address, no key. The names of its Wi-Fi networks go to its owner
+only, not even to the admin. A password goes one way, to the hub: it is never
+kept, logged or sent back.
 
 Signing in (Justin: "User uses their enigma code for first login and then
 they get a private key allocated"). The browser makes the key itself and keeps
@@ -162,7 +165,7 @@ def receiver(s, owner):
     return {"name": s["name"], "owner": owner, "on_air": bool(s.get("on_air")), "heard_s": r.get("heard_s", -1),
             "status": r.get("status", "") if fresh else "", "quality": r.get("quality", "") if fresh else "",
             "site": r.get("site", ""), "tuner": r.get("tuner", ""), "version": r.get("version", ""),
-            "fault": r.get("fault", ""), "set": (r.get("manage") or {}).get("set"),
+            "fault": r.get("fault", ""), "set": (r.get("manage") or {}).get("set"), "wifi": (r.get("manage") or {}).get("wifi"),
             "sending": (r.get("manage") or {}).get("state") == "sending"}
 
 
@@ -201,14 +204,13 @@ class Hub:
             self.receivers, self.error = [], "The hub's own program isn't answering."
         self.at = time.monotonic()
 
-    def tune(self, name, freq_khz, sr, by):
-        """Ask the hub to retune a receiver; it checks the owner again. (done, what to say)"""
-        q = urllib.request.Request(f"{self.url}/api/hub/receiver/{urllib.parse.quote(name, safe='')}/tune",
-                                   json.dumps({"freq_khz": freq_khz, "sr": sr, "by": by}).encode(),
-                                   {"Content-Type": "application/json"})
+    def change(self, name, what, a):
+        """Ask the hub to change a receiver; it checks the owner again. (done, what to say)"""
+        q = urllib.request.Request(f"{self.url}/api/hub/receiver/{urllib.parse.quote(name, safe='')}/{what}",
+                                   json.dumps(a).encode(), {"Content-Type": "application/json"})
         try:
             with urllib.request.urlopen(q, timeout=5) as r:
-                return True, "" if json.load(r).get("changed") else "It’s set to that already."
+                return True, "" if json.load(r).get("changed", True) else "It’s set to that already."
         except urllib.error.HTTPError as e:
             try:
                 why = json.load(e).get("detail")
@@ -415,19 +417,24 @@ class Page(QuicConnectionProtocol):
         everyone = bool(Page.admin) and call == Page.admin
         mine = lambda c: everyone or c == call
         return {"call": call, "admin": everyone, "error": Page.hub.error,
-                "receivers": [r if r["owner"] == call else {**r, "set": None} for r in Page.hub.receivers if mine(r["owner"])],
+                "receivers": [r if r["owner"] == call else {**r, "set": None, "wifi": None} for r in Page.hub.receivers if mine(r["owner"])],
                 "browsers": [{"id": i, "call": Page.hub.calls[b["code"]], "device": b["device"], "first": b["first"],
                               "last": b["last"], "me": i == self.me}
                              for i, b in sorted(Page.browsers.all.items(), key=lambda x: -x[1]["last"])
                              if b["code"] in Page.hub.calls and mine(Page.hub.calls[b["code"]])]}
 
-    async def tune(self, t):
-        name, f, sr = t.get("name"), t.get("freq_khz"), t.get("sr")
-        call = self.call()
-        if not call or not any(r["name"] == name and r["owner"] == call and r["set"] for r in Page.hub.receivers):
+    async def change(self, what, m):
+        """One change, "tune" or "wifi", if the receiver is this member's own."""
+        name, call = m.get("name"), self.call()
+        if not call or not any(r["name"] == name and r["owner"] == call and r["set" if what == "tune" else "wifi"]
+                               for r in Page.hub.receivers):
             return {"name": str(name)[:64], "ok": False, "text": "That isn’t a receiver you can change here."}
-        ok, text = await asyncio.to_thread(Page.hub.tune, name, f, sr, call)
-        say(f"{call} asked for {name} on {str(f)[:12]} kHz, {str(sr)[:8]}: {'done' if ok else 'refused'}{' (' + text + ')' if text else ''}")
+        a = {k: m.get(k) for k in (("freq_khz", "sr") if what == "tune" else ("do", "ssid", "psk", "open"))}
+        ok, text = await asyncio.to_thread(Page.hub.change, name, what, {**a, "by": call})
+        # Never the password, nor whether there was one.
+        asked = (f"{str(a['freq_khz'])[:12]} kHz, {str(a['sr'])[:8]}" if what == "tune"
+                 else f"Wi-Fi {str(a['do'])[:8]!r} {str(a['ssid'])[:32]!r}")
+        say(f"{call} asked for {name}: {asked}: {'done' if ok else 'refused'}{' (' + text + ')' if text else ''}")
         Page.hub.at = -1e9              # so that the page has the new settings at once
         return {"name": name, "ok": ok, "text": text}
 
@@ -446,7 +453,10 @@ class Page(QuicConnectionProtocol):
             except TimeoutError:
                 continue
             if isinstance(m.get("tune"), dict):
-                self.send({"tuned": await self.tune(m["tune"])})
+                self.send({"tuned": await self.change("tune", m["tune"])})
+                continue
+            if isinstance(m.get("wifi"), dict):
+                self.send({"wifi_said": await self.change("wifi", m["wifi"])})
                 continue
             gone = m.get("remove")
             for b in v["browsers"]:         # its own member's only, or any for the admin
