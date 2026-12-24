@@ -10,7 +10,7 @@ On the hub's machine, with a UDP port that reaches it and that the hub doesn't u
 git clone -q -b control-page https://github.com/G8YTZ/Lynx-Edge.git ~/lynx-control
 python3 -m venv ~/lynx-control/venv
 ~/lynx-control/venv/bin/pip install -q aioquic
-~/lynx-control/venv/bin/python3 -u ~/lynx-control/control/gate.py --host THE-HUBS-ADDRESS --port 9920
+~/lynx-control/venv/bin/python3 -u ~/lynx-control/control/gate.py --host batc.org.uk --port 9920
 ```
 
 It prints a link. Anyone with the link can see each receiver's name, place, tuner, version and signal; it never carries an address, a key or anything about Wi-Fi. The link lasts 13 days, because a browser accepts a certificate by its fingerprint only if it lasts two weeks at most. Renewing that by itself is still to be solved.

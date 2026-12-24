@@ -29,6 +29,7 @@ import hmac
 import json
 import os
 import secrets
+import socket
 import sys
 import time
 import urllib.request
@@ -92,6 +93,14 @@ def receiver(s):
             "status": r.get("status", "") if fresh else "", "quality": r.get("quality", "") if fresh else "",
             "site": r.get("site", ""), "tuner": r.get("tuner", ""), "version": r.get("version", ""),
             "fault": r.get("fault", "")}
+
+
+def ipv4(host):
+    """The link carries the IPv4 number: given a name, a browser may choose IPv6, which this doesn't answer."""
+    try:
+        return socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_DGRAM)[0][4][0]
+    except OSError as e:
+        sys.exit(f"No IPv4 address found for {host!r} ({e}). Give --host the hub's public name or IPv4 address.")
 
 
 class Hub:
@@ -171,7 +180,7 @@ class Page(QuicConnectionProtocol):
 
 async def main():
     ap = argparse.ArgumentParser(description="Lynx Control, step 1: the receivers' state on a web page, over one UDP port.")
-    ap.add_argument("--host", required=True, help="this machine's public name or address, for the link")
+    ap.add_argument("--host", required=True, help="this machine's public name or IPv4 address, for the link")
     ap.add_argument("--port", type=int, default=9920, help="a spare UDP port that reaches this machine")
     ap.add_argument("--edge", default="http://127.0.0.1:8081", help="Lynx-Edge on this machine")
     ap.add_argument("--page", default=PAGE)
@@ -184,7 +193,7 @@ async def main():
     first = await asyncio.to_thread(Page.hub.ask)
     print(first.get("error") or "Lynx-Edge has " + (", ".join(r["name"] for r in first["receivers"]) or "no remote receivers"))
     await serve("0.0.0.0", a.port, configuration=conf, create_protocol=Page)
-    print(f"\nOpen this (it works until {until:%d %B %Y}):\n\n  {a.page}#{a.host}:{a.port}/{digest}/{Page.token}\n\nCtrl-C to stop.\n", flush=True)
+    print(f"\nOpen this (it works until {until:%d %B %Y}):\n\n  {a.page}#{ipv4(a.host)}:{a.port}/{digest}/{Page.token}\n\nCtrl-C to stop.\n", flush=True)
     await asyncio.sleep((until - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
     print("The certificate has run out: start this again for a new link.")
 
