@@ -21,13 +21,34 @@ article{background:var(--card);border:1px solid var(--line);border-radius:10px;p
 .badge.ok{background:var(--ok)}.badge.bad{background:var(--bad)}.badge.tuner{background:var(--tuner);color:var(--ink)}
 .figs{color:var(--dim);margin-top:.35rem;gap:.2rem 1.5rem;font-variant-numeric:tabular-nums}
 .note{color:var(--dim);font-size:.9rem}
+form{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;max-width:36rem}
+label{display:block;font-weight:600}
+input{width:100%;margin:.5rem 0;padding:.6rem .7rem;font:1.05rem ui-monospace,Menlo,Consolas,monospace;text-transform:uppercase;color:var(--ink);background:var(--bg);border:1px solid #6b6b78;border-radius:8px}
+button{font:inherit;font-weight:600;padding:.5rem 1rem;border-radius:8px;border:1px solid #6b6b78;color:var(--ink);background:transparent;cursor:pointer}
+button.main{background:#e4002b;border-color:#e4002b;color:#fff}button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid #7fb2ff;outline-offset:2px}
+.wrong{color:var(--bad);margin:.3rem 0}
+details{margin-top:1.5rem}summary{cursor:pointer;color:var(--dim)}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem 1rem;padding:.6rem 0;border-bottom:1px solid var(--line)}
+.row button{margin-left:auto;padding:.3rem .8rem;font-size:.9rem}
+[hidden]{display:none!important}
 </style>
 </head>
 <body>
 <main>
 <header><h1>Lynx Control</h1><span id="state" role="status">Starting…</span></header>
+<form id="sign" hidden>
+<label for="code">Your Enigma code</label>
+<input id="code" name="code" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="80" placeholder="7 groups of 5 letters" aria-describedby="wrong">
+<p class="wrong" id="wrong" role="alert"></p>
+<button class="main">Sign in</button>
+<p class="note">The one you joined your receiver to the hub with. This browser then remembers you. An iPhone, iPad or Mac may forget if you don’t come back for a week or so: just enter it again.</p>
+</form>
+<div id="in" hidden>
 <div id="list"></div>
-<p class="note">A test: it shows the remote receivers live and can’t change anything.</p>
+<details><summary id="count">Signed-in browsers</summary><div id="browsers"></div></details>
+<p class="note">For now this page only shows your receivers. Changing their settings comes next.</p>
+</div>
 </main>
 <script>
 "use strict";
@@ -61,6 +82,8 @@ function figures(r) {
 }
 
 function show(d) {
+  $("sign").hidden = true; $("in").hidden = false;
+  showBrowsers(d);
   if (d.error) return say(d.error, true);
   const box = document.createDocumentFragment();
   for (const r of d.receivers) {
@@ -71,52 +94,190 @@ function show(d) {
     const kind = r.tuner.trim().toLowerCase();
     if (TUNERS[kind]) badges.append(el("span", "badge tuner", TUNERS[kind]));
     const site = r.site.replace(/^SITE\s+/, "").split(/\s+/), loc = site.shift();       // "SITE JO01AJ Petts Wood"
-    top.append(el("b", "", r.name), el("span", "site", [site.join(" "), loc === "-" ? "" : loc].filter(Boolean).join(" · ")), badges);
+    top.append(el("b", "", r.name), el("span", "site", [d.admin && r.owner, site.join(" "), loc === "-" ? "" : loc].filter(Boolean).join(" · ")), badges);
     for (const f of r.fault ? [r.fault] : heard ? figures(r) : []) figs.append(el("span", "", f));
     if (r.version) figs.append(el("span", "", "version " + r.version.split(/\s+/)[0]));
     card.append(top, figs);
     box.append(card);
   }
-  if (!d.receivers.length) box.append(el("p", "", "The hub has no remote receivers."));
+  if (!d.receivers.length) box.append(el("p", "", d.admin ? "The hub has no remote receivers." : `The hub has no receivers in ${d.call}’s name yet.`));
   $("list").replaceChildren(box);
-  say("Live, updated " + new Date().toLocaleTimeString("en-GB"));
+  say(`${d.call}: live, updated ` + new Date().toLocaleTimeString("en-GB"));
+}
+
+let send = () => {}, drawn = "";
+
+function showBrowsers(d) {
+  const now = JSON.stringify([d.browsers, d.admin]);
+  if (now === drawn) return;                    // so that a button isn't replaced under a finger
+  drawn = now;
+  $("count").textContent = `Signed-in browsers (${d.browsers.length})`;
+  const day = t => new Date(t * 1000).toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"});
+  $("browsers").replaceChildren(...d.browsers.map(b => {
+    const row = el("div", "row"), go = el("button", "", b.me ? "Sign out" : "Remove");
+    go.type = "button";
+    go.setAttribute("aria-label", `${go.textContent}: ${b.device}`);
+    go.onclick = async () => { go.disabled = true; if (b.me) { leaving = true; await saved(null); } send({remove: b.id}); };
+    row.append(el("span", "", (d.admin ? b.call + ": " : "") + b.device + (b.me ? " (this one)" : "")),
+      el("span", "site", `since ${day(b.first)}, last used ${day(b.last)}`), go);
+    return row;
+  }));
+}
+
+// The key pair lives in the browser's own store. The private half can't be
+// read out, not even by this page: it can only be asked to sign.
+let keys = null, leaving = false;
+function saved(put) {
+  return new Promise((yes, no) => {
+    const o = indexedDB.open("lynx-control", 1);
+    o.onupgradeneeded = () => o.result.createObjectStore("keys");
+    o.onerror = () => no(o.error);
+    o.onsuccess = () => {
+      const t = o.result.transaction("keys", put === undefined ? "readonly" : "readwrite"), k = t.objectStore("keys");
+      const r = put === undefined ? k.get("me") : put ? k.put(put, "me") : k.delete("me");
+      t.oncomplete = () => { o.result.close(); yes(r.result); };
+      t.onabort = t.onerror = () => { o.result.close(); no(t.error); };
+    };
+  });
+}
+
+const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, "0")).join("");
+const bytes = s => new TextEncoder().encode(s);
+
+// The same rules as the hub's: 35 letters are 20 bytes, version 1, the last a check on the rest.
+async function goodCode(c) {
+  if (!/^[A-Z]{35}$/.test(c)) return false;
+  let n = 0n;
+  for (const ch of c) n = n * 26n + BigInt(ch.charCodeAt(0) - 65);
+  if (n >> 160n) return false;
+  const b = Uint8Array.from(n.toString(16).padStart(40, "0").match(/../g), x => parseInt(x, 16));
+  return b[0] === 1 && new Uint8Array(await crypto.subtle.digest("SHA-256", b.slice(0, 19)))[0] === b[19];
+}
+
+function device() {
+  const u = navigator.userAgent, touchMac = /Macintosh/.test(u) && navigator.maxTouchPoints > 1;
+  const on = /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) || touchMac ? "iPad" : /Android/.test(u) ? "Android"
+    : /Macintosh/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows" : /Linux/.test(u) ? "Linux" : "a computer";
+  const by = /Edg/.test(u) ? "Edge" : /Firefox|FxiOS/.test(u) ? "Firefox" : /Chrome|CriOS/.test(u) ? "Chrome" : /Safari/.test(u) ? "Safari" : "A browser";
+  return `${by} on ${on}`;
+}
+
+const WHY = {
+  new: "", key: "",
+  old: "This browser has been signed out: it was removed, or a new Enigma code has been issued. Enter your current code.",
+  wrong: "The hub doesn’t know that code. Check that it’s your current one.",
+};
+let ask = null;
+function form(text) {                           // resolves with a code that is at least well formed
+  $("in").hidden = true; $("sign").hidden = false;
+  $("wrong").textContent = text;
+  say("Sign in");
+  return new Promise(yes => { ask = yes; });
+}
+$("sign").onsubmit = async e => {
+  e.preventDefault();
+  const c = $("code").value.toUpperCase().replace(/[\s-]/g, "");
+  if (!await goodCode(c)) {
+    $("wrong").textContent = c.length === 35 ? "There’s a mistake in that code: check each letter."
+      : `An Enigma code is 35 letters, and that is ${c.length}.`;
+    return $("code").focus();
+  }
+  $("wrong").textContent = "";
+  if (ask) { ask(c); ask = null; }
+};
+
+let list = null;
+async function hub() {
+  try {
+    const r = await fetch("hub.json", {cache: "no-cache"});
+    if (r.ok) list = await r.json(); else if (r.status === 404 && !list) throw new Error("this page hasn’t been given a hub yet");
+  } catch (e) { if (!list) throw e; }
+  if (!list) throw new Error("the page’s list didn’t load");
+  const due = Math.floor((Date.now() / 1000 - list.start) / list.step);
+  // The ones either side too, for a clock that is a little out.
+  const certs = [due - 1, due, due + 1].filter(i => i >= 0 && i < list.certs.length)
+    .map(i => ({algorithm: "sha-256", value: Uint8Array.from(atob(list.certs[i]), c => c.charCodeAt(0))}));
+  if (!certs.length) throw new Error("this device’s date is wrong, or the hub’s certificates have run out");
+  return [list.at, certs];
+}
+
+const late = (p, ms, text) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(no, ms, new Error(text)); })]).finally(() => clearTimeout(t)); };
+
+// One call to the hub. Ends with why it wants the code, or throws when the line drops.
+async function call(code, up) {
+  let wt;
+  try {
+    const [at, certs] = await hub();
+    wt = new WebTransport(`https://${at}/control`, {serverCertificateHashes: certs});
+    wt.closed.catch(() => {});
+    await late(wt.ready, 12000, "no answer");
+    const s = await wt.createBidirectionalStream(), out = s.writable.getWriter(), rd = s.readable.getReader(), dec = new TextDecoder();
+    send = m => out.write(bytes(JSON.stringify(m) + "\n")).catch(() => {});
+    send({hello: 1});
+    for (let buf = ""; ;) {
+      const {value, done} = await late(rd.read(), 15000, "gone quiet");
+      if (done) throw new Error("closed");
+      buf += dec.decode(value, {stream: true});
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for (const l of lines) {
+        const m = JSON.parse(l);
+        if (m.challenge) {
+          const key = hex(await crypto.subtle.exportKey("raw", keys.publicKey));
+          const a = {key, device: device(), sig: hex(await crypto.subtle.sign({name: "ECDSA", hash: "SHA-256"}, keys.privateKey, bytes("lynx-control-key\n" + m.challenge)))};
+          if (code) {
+            const k = await crypto.subtle.importKey("raw", bytes(code), {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+            a.proof = hex(await crypto.subtle.sign("HMAC", k, bytes(["lynx-control-member", m.challenge, key].join("\n"))));
+          }
+          send(a);
+        } else if (m.sign_in) return m.sign_in;
+        else { await up(); show(m); }
+      }
+    }
+  } finally {
+    send = () => {};
+    try { wt && wt.close(); } catch (_) {}
+  }
 }
 
 async function run() {
-  const m = location.hash.match(/^#([A-Za-z0-9.-]+:\d+)\/([0-9a-f]{64})\/([\w-]+)$/);
-  if (!m) return say("Open this with the whole link that the hub gave you.", true);
-  if (!("WebTransport" in window)) return say("This browser is too old: it needs WebTransport (Safari 26.4, or a current Chrome, Edge or Firefox).", true);
-  const value = Uint8Array.from(m[2].match(/../g), h => parseInt(h, 16));
-  for (let wait = 2; ; wait = Math.min(wait * 2, 30)) {
-    let wt;
+  if (!("WebTransport" in window)) return say("This browser is too old: it needs Safari 26.4, or a current Chrome, Edge or Firefox.", true);
+  keys = await saved().catch(() => null) || null;
+  let code = null, wait = 2;
+  if (!keys) code = await form("");
+  for (;;) {
+    let bad;
     try {
+      if (!keys) keys = await crypto.subtle.generateKey({name: "ECDSA", namedCurve: "P-256"}, false, ["sign"]);
+      $("sign").hidden = true;
       say("Calling the hub…");
-      wt = new WebTransport(`https://${m[1]}/${m[3]}`, {serverCertificateHashes: [{algorithm: "sha-256", value}]});
-      wt.closed.catch(() => {});
-      await Promise.race([wt.ready, new Promise((_, no) => setTimeout(no, 12000, new Error("no answer")))]);
-      const s = await wt.createBidirectionalStream();
-      await s.writable.getWriter().write(new TextEncoder().encode("hello\n"));
-      const rd = s.readable.getReader(), dec = new TextDecoder();
-      for (let buf = ""; ;) {
-        let quiet;
-        const {value: v, done} = await Promise.race([rd.read(),
-          new Promise((_, no) => { quiet = setTimeout(no, 15000, new Error("gone quiet")); })]).finally(() => clearTimeout(quiet));
-        if (done) throw new Error("closed");
-        buf += dec.decode(v, {stream: true});
-        const lines = buf.split("\n");
-        buf = lines.pop();
-        for (const l of lines) show(JSON.parse(l));
+      const why = await call(code, async () => {
         wait = 2;
+        if (!code) return;
+        code = null; $("code").value = "";
+        await saved(keys).catch(() => {});      // a private window: signed in until it is closed
+      });
+      drawn = "";
+      if (why === "hub") bad = "The hub’s own program isn’t answering";
+      else if (why === "full") bad = "Too many people are looking just now";
+      else {
+        if (leaving) keys = null;
+        code = await form(leaving ? "You’re signed out." : WHY[why] ?? "");
+        leaving = false; wait = 2;
+        continue;
       }
     } catch (e) {
       console.log(e);
-      say(`Can’t reach the hub (${e.message || e}). Trying again in ${wait} s.`, true);
-      try { wt && wt.close(); } catch (_) {}
+      if (leaving) { leaving = false; keys = null; code = await form("You’re signed out."); continue; }
+      bad = `Can’t reach the hub (${e.message || e})`;
     }
-    await new Promise(r => setTimeout(r, wait * 1000));
+    say(`${bad}. Trying again in ${wait} s.`, true);
+    await new Promise(r => { setTimeout(r, wait * 1000); wake = r; });
+    wait = Math.min(wait * 2, 30);
   }
 }
-addEventListener("hashchange", () => location.reload());
+let wake = () => {};
+document.addEventListener("visibilitychange", () => { if (!document.hidden) wake(); });
 run();
 </script>
 </body>
