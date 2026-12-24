@@ -26,6 +26,7 @@ import asyncio
 import datetime
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -34,10 +35,12 @@ import sys
 import time
 import urllib.request
 
+import aioquic.asyncio.server
 from aioquic.asyncio import QuicConnectionProtocol, serve
 from aioquic.h3.connection import H3_ALPN, H3Connection
 from aioquic.h3.events import HeadersReceived, WebTransportStreamDataReceived
 from aioquic.quic.configuration import QuicConfiguration
+from aioquic.quic.connection import QuicConnection
 from aioquic.quic.events import ConnectionTerminated, ProtocolNegotiated
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -98,9 +101,13 @@ def receiver(s):
 def ipv4(host):
     """The link carries the IPv4 number: given a name, a browser may choose IPv6, which this doesn't answer."""
     try:
-        return socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_DGRAM)[0][4][0]
+        found = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_DGRAM)[0][4][0]
     except OSError as e:
         sys.exit(f"No IPv4 address found for {host!r} ({e}). Give --host the hub's public name or IPv4 address.")
+    if not ipaddress.ip_address(found).is_global and found != host:
+        sys.exit(f"This machine knows {host} by an address that works only from inside, {found}.\n"
+                 "Give --host the number that the outside world uses.")
+    return found
 
 
 class Hub:
@@ -130,11 +137,20 @@ class Hub:
 class H3(H3Connection):
     """aioquic announces only WebTransport draft 2, which Chrome and Firefox
     use. Safari, and so every browser on an iPhone, gives up without a word
-    unless draft 7's setting is there too (aioquic issue 644). 1 is one session
-    a connection, which is all a page uses and needs no flow control."""
+    unless a later one is there too (aioquic issue 644): draft 7's setting for
+    Safari 26, draft 14's for 27. 1 is one session a connection, which is all a
+    page uses and needs no flow control."""
 
     def _get_local_settings(self):
-        return {**super()._get_local_settings(), 0xC671706A: 1}
+        return {**super()._get_local_settings(), 0xC671706A: 1, 0x14E9CD29: 1}
+
+
+class Quic(QuicConnection):
+    """Safari 27 also wants reset_stream_at offered under the number that the
+    extension had in its early drafts; aioquic knows only the final one."""
+
+    def _serialize_transport_parameters(self):
+        return super()._serialize_transport_parameters() + (0x17F7586D2CB571 | 0xC0 << 56).to_bytes(8, "big") + b"\0"
 
 
 class Page(QuicConnectionProtocol):
@@ -152,9 +168,10 @@ class Page(QuicConnectionProtocol):
         elif isinstance(event, ConnectionTerminated):
             if self.task:
                 self.task.cancel()
-            elif self.http and self.session is None and not self.refused:
+            elif not self.refused:
+                stage = "before connecting" if self.http is None else "before asking" if self.session is None else "after being let in"
                 theirs = getattr(self.http, "received_settings", None) or {}
-                print(f"a browser called and gave up: code {event.error_code} {event.reason_phrase!r}, "
+                print(f"a browser called and gave up {stage}: code {event.error_code} {event.reason_phrase!r}, "
                       f"its settings {' '.join(f'{k:x}={v}' for k, v in theirs.items()) or 'none'}", flush=True)
         if self.http:
             for e in self.http.handle_event(event):
@@ -164,7 +181,7 @@ class Page(QuicConnectionProtocol):
         if isinstance(e, HeadersReceived):
             h = dict(e.headers)
             token = h.get(b":path", b"").decode("ascii", "replace").rpartition("/")[2]
-            ok = (h.get(b":method") == b"CONNECT" and h.get(b":protocol") == b"webtransport"
+            ok = (h.get(b":method") == b"CONNECT" and h.get(b":protocol") in (b"webtransport", b"webtransport-h3")
                   and hmac.compare_digest(token.encode(), Page.token.encode())
                   and self.session is None and Page.count < MAX_PAGES)
             if ok:
@@ -206,14 +223,17 @@ async def main():
     ap.add_argument("--page", default=PAGE)
     ap.add_argument("--keep", default=os.path.expanduser("~/.lynx-control"), help="where the certificate is kept")
     a = ap.parse_args()
+    address = ipv4(a.host)
     crt, key, Page.token, digest, until = files(a.keep)
     Page.hub = Hub(a.edge.rstrip("/") + "/api/status")
-    conf = QuicConfiguration(alpn_protocols=H3_ALPN, is_client=False, max_datagram_frame_size=65536, idle_timeout=30)
+    conf = QuicConfiguration(alpn_protocols=H3_ALPN, is_client=False, max_datagram_frame_size=65536, idle_timeout=30,
+                             reliable_stream_reset=True)
+    aioquic.asyncio.server.QuicConnection = Quic
     conf.load_cert_chain(crt, key)
     first = await asyncio.to_thread(Page.hub.ask)
     print(first.get("error") or "Lynx-Edge has " + (", ".join(r["name"] for r in first["receivers"]) or "no remote receivers"))
     await serve("0.0.0.0", a.port, configuration=conf, create_protocol=Page)
-    print(f"\nOpen this (it works until {until:%d %B %Y}):\n\n  {a.page}#{ipv4(a.host)}:{a.port}/{digest}/{Page.token}\n\nCtrl-C to stop.\n", flush=True)
+    print(f"\nOpen this (it works until {until:%d %B %Y}):\n\n  {a.page}#{address}:{a.port}/{digest}/{Page.token}\n\nCtrl-C to stop.\n", flush=True)
     await asyncio.sleep((until - datetime.datetime.now(datetime.timezone.utc)).total_seconds())
     print("The certificate has run out: start this again for a new link.")
 
