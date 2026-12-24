@@ -15,17 +15,17 @@ h1{font-size:1.4rem;margin:0}
 #state{color:var(--dim)}#state.bad{color:var(--bad)}
 article{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:.5rem 0}
 .site{color:var(--dim)}
-.badge{border-radius:99px;padding:.15rem .7rem;font-size:.8rem;font-weight:700;color:#141418;background:var(--wait);white-space:nowrap;text-align:center}
+.badge{flex:none;width:6.6rem;border-radius:99px;padding:.15rem 0;font-size:.8rem;font-weight:700;color:#141418;background:var(--wait);white-space:nowrap;text-align:center}
 .badge.ok{background:var(--ok)}.badge.bad{background:var(--bad)}.badge.tuner{background:var(--tuner);color:var(--ink)}
 /* One line for each receiver, in the same columns, to read down as well as across. */
 h2{margin:0;font:inherit}
-.line{display:grid;grid-template-columns:.8rem minmax(0,1fr) auto 6.2rem;align-items:center;gap:0 .7rem;width:100%;padding:.7rem 1rem;border:0;font-weight:400;text-align:left;font-variant-numeric:tabular-nums}
+.line{display:grid;grid-template-columns:.8rem minmax(0,1fr) auto 6.6rem;align-items:center;gap:0 .7rem;width:100%;padding:.7rem 1rem;border:0;font-weight:400;text-align:left;font-variant-numeric:tabular-nums}
 .line::before{content:"";border:.38rem solid transparent;border-left:.55rem solid var(--dim);border-right:0;transition:transform .12s}
 .line[aria-expanded=true]::before{transform:rotate(90deg)}
 .line b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.line .wide-only{display:none}.line .badge{padding:.15rem .3rem}
+.line .wide-only{display:none}
 @media(min-width:46rem){
- .line{grid-template-columns:.8rem minmax(8rem,11rem) minmax(0,1fr) 7rem 7rem 6.3rem 7rem}
+ .line{grid-template-columns:.8rem minmax(8rem,11rem) minmax(0,1fr) 7rem 7rem 6.3rem 6.6rem}
  .narrow-only{display:none}
  .line .unit{display:inline}
  .line .wide-only:not(.unit){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -102,7 +102,7 @@ function figures(r) {
   const locked = !!word && !["search", "lost", "header"].includes(word.toLowerCase());
   return {
     mhz: st[1] || "",
-    seen: locked && word !== "LOCKED" ? word : "",
+    locked, seen: locked && word !== "LOCKED" ? word : "",
     mer: locked && q["12"] ? `MER ${q["12"]} dB` : locked && q.SNR ? `SNR ${q.SNR} dB` : "",
     level: q["85"] ? `${q["85"]} dBm` : "",       // not a Knucker's SSI: it is higher with nothing there than with a perfect picture
   };
@@ -166,8 +166,8 @@ const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
 
 function draw(c, r, admin) {
   c.r = r;
-  const heard = r.heard_s >= 0 && r.heard_s <= 30, f = heard && !r.fault ? figures(r) : {mhz: "", seen: "", mer: "", level: ""};
-  const [cls, text] = r.fault ? ["bad", "FAULT"] : r.on_air ? ["ok", "ON AIR"] : heard ? ["", "NO SIGNAL"] : ["bad", "OFFLINE"];
+  const heard = r.heard_s >= 0 && r.heard_s <= 30, f = heard && !r.fault ? figures(r) : {locked: false, mhz: "", seen: "", mer: "", level: ""};
+  const [cls, text] = r.fault ? ["bad", "FAULT"] : r.on_air ? ["ok", "ON AIR"] : f.locked ? ["", "LOCKED"] : heard ? ["", "NO SIGNAL"] : ["bad", "OFFLINE"];
   const site = r.site.replace(/^SITE\s+/, "").split(/\s+/), loc = site.shift(), kind = TUNERS[tuner(r)] || "";       // "SITE JO01AJ Petts Wood"
   put(c.badge, text); c.badge.className = "badge " + cls;
   put(c.place, [admin && r.owner, site.join(" ")].filter(Boolean).join(" · "));
@@ -178,13 +178,23 @@ function draw(c, r, admin) {
   c.set.hidden = !r.set;
   if (!r.wifi) closeWifi(c); else { if (!c.wifi) openWifi(c); drawWifi(c); }
   if (!r.set) return closeForm(c);
-  put(c.now, (r.sending ? "Changing to " : "Set to ") + tuning(r));
-  if (r.sending) tell(c, heard ? "Sending it to the receiver…" : "Saved. The receiver isn’t connected: it gets this when it’s back.", "site");
+  const moving = r.sending && tuning(r) !== c.settled;       // not when only its Wi-Fi is being changed
+  if (!r.sending) c.settled = tuning(r);
+  put(c.now, (moving ? "Changing to " : "Set to ") + tuning(r));
+  if (moving) tell(c, heard ? "Sending it to the receiver…" : "Saved. The receiver isn’t connected: it gets this when it’s back.", "site");
   else if (c.wasSending) tell(c, "Done: the receiver has it.", "ok-text");
-  c.wasSending = r.sending;
+  c.wasSending = moving;
   if (c.form) c.onAir.hidden = !r.on_air;
 }
-function tell(c, text, cls) { if (c.said.textContent !== text) c.said.textContent = text; c.said.className = cls; }
+// What was said last goes after a minute, unless it is still going on.
+function fade(e, text) {
+  clearTimeout(e.fading);
+  if (text) e.fading = setTimeout(() => { if (e.textContent === text) e.textContent = ""; }, 60000);
+}
+function tell(c, text, cls) {
+  if (c.said.textContent !== text) { c.said.textContent = text; fade(c.said, c.r && c.r.sending ? "" : text); }
+  c.said.className = cls;
+}
 
 function closeForm(c) {
   if (c.form) c.form.remove();
@@ -234,14 +244,14 @@ function tuned(t) {
 // when something has changed, and never while a question or a form is open.
 const WIFI = {                                   // state: [badge colour, badge, what it means]
   "in use": ["ok", "IN USE", "It’s on this network now."],
-  "last in use": ["", "LAST IN USE", "It was on this network when it was last heard."],
+  "last in use": ["", "LAST USED", "It was on this network when it was last heard."],
   switching: ["", "SWITCHING…", "The picture drops. If it can’t reach the hub from there, it comes back by itself within about 3 minutes."],
   testing: ["", "TESTING…", "The picture drops for up to 3 minutes."],
   available: ["ok", "READY", "In range, and its password works."],
   "no hub": ["bad", "NO HUB", "It joined this network, but couldn’t reach the hub from it."],
   "not tested": ["", "NOT TESTED", "In range, but the receiver hasn’t tried it yet: press Test."],
-  "out of range": ["tuner", "NOT IN RANGE", "It will be used if the receiver comes within range of it."],
-  refused: ["bad", "WRONG PASSWORD", "That network refused the password."],
+  "out of range": ["tuner", "NOT FOUND", "Not in range just now. The receiver looks round every 5 minutes."],
+  refused: ["bad", "REFUSED", "That network refused the password."],
   sending: ["", "SENDING…", "On its way to the receiver."],
   lost: ["bad", "NOT SENT", "The password didn’t reach the receiver: enter it again."],
   removing: ["", "REMOVING…", ""],
@@ -275,7 +285,8 @@ function drawWifi(c) {
     who.append(el("b", "", n.ssid));
     who.append(el("span", "badge " + cls, badge));
     row.append(who, el("div", "note", [text, n.dbm == null ? "" : `Signal ${n.dbm} dBm.`, n.open ? "No password." : "",
-      n.state === "in use" ? "" : TESTED[n.test], n.keep ? "It stays until another network has reached the hub for an hour without a break." : ""].filter(Boolean).join(" ")));
+      n.state === "refused" && n.dbm != null && n.dbm < -75 ? "That is weak, and a weak signal can look like a wrong password." : "",
+      ["available", "not tested", "out of range"].includes(n.state) ? TESTED[n.test] : "", n.keep ? "It stays until another network has reached the hub for an hour without a break." : ""].filter(Boolean).join(" ")));
     if (!d.why) {
       const other = n.on_it && n.state !== "in use" && !d.busy;
       if (other) acts.append(
@@ -358,6 +369,7 @@ function wifiSaid(t) {
   if (w.go && t.ok) w.close();
   w.said.className = t.ok ? "note" : "wrong";
   w.said.textContent = t.ok ? t.text || "Sent." : t.text;
+  fade(w.said, w.said.textContent);
 }
 
 let send = () => false, drawn = "";
