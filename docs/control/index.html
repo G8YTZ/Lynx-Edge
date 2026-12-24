@@ -20,6 +20,17 @@ article{background:var(--card);border:1px solid var(--line);border-radius:10px;p
 .badge{border-radius:99px;padding:.15rem .7rem;font-size:.8rem;font-weight:700;color:#141418;background:var(--wait);white-space:nowrap}
 .badge.ok{background:var(--ok)}.badge.bad{background:var(--bad)}.badge.tuner{background:var(--tuner);color:var(--ink)}
 .figs{color:var(--dim);margin-top:.35rem;gap:.2rem 1.5rem;font-variant-numeric:tabular-nums}
+/* The same columns in every card, so that receivers can be read down as well as across. */
+.badge{text-align:center}
+.figs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+.figs :empty{display:none}
+@media(min-width:46rem){
+ .top{display:grid;grid-template-columns:minmax(8.5rem,auto) 1fr auto}
+ .top b{min-width:8.5rem}
+ .badges{display:grid;grid-template-columns:7.6rem 7.2rem}
+ .figs{grid-template-columns:5.5rem 7.5rem 6.5rem 7.5rem 8rem 1fr;gap:.2rem 1rem}
+ .figs :empty{display:block}
+}
 .note{color:var(--dim);font-size:.9rem}
 form{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:1rem;max-width:36rem}
 label{display:block;font-weight:600}
@@ -78,13 +89,13 @@ function figures(r) {
     if (m) q[last = m[1]] = m[2]; else if (last && t) q[last] += " " + t;
   }
   const locked = !!word && !["search", "lost", "header"].includes(word.toLowerCase());
-  const out = [locked ? (word === "LOCKED" ? "locked" : word) : "no lock"];
-  if (locked && q["12"]) out.push(`MER ${q["12"]} dB`);
-  if (locked && q.SNR) out.push(`SNR ${q.SNR} dB`);
-  if (q["85"]) out.push(`${q["85"]} dBm`); else if (q.SSI) out.push(`level ${q.SSI}%`);
-  if (st[1]) out.push(`${st[1]} MHz`);
-  if (q.BW) out.push(`${q.BW} kHz bandwidth`); else if (q["9"]) out.push(`${q["9"]} kS/s`);
-  return out;
+  return [                                      // one for each column, empty where there is none
+    locked ? (word === "LOCKED" ? "locked" : word) : "no lock",
+    locked && q["12"] ? `MER ${q["12"]} dB` : locked && q.SNR ? `SNR ${q.SNR} dB` : "",
+    q["85"] ? `${q["85"]} dBm` : q.SSI ? `level ${q.SSI}%` : "",
+    st[1] ? `${st[1]} MHz` : "",
+    q.BW ? `BW ${q.BW} kHz` : q["9"] ? `${q["9"]} kS/s` : "",
+  ];
 }
 
 const cards = new Map();                         // name -> its card, kept, so that a half-typed form isn't redrawn
@@ -109,14 +120,14 @@ function show(d) {
 }
 
 function newCard(name) {
-  const c = {name, card: el("article"), top: el("div", "top"), figs: el("div", "figs"), set: el("div", "set"),
+  const c = {name, card: el("article"), top: el("div", "top"), figs: el("div", "figs"), fault: el("p", "wrong"), set: el("div", "set"),
              now: el("span"), said: el("span"), open: el("button", "", "Change"), form: null, r: null};
   c.said.setAttribute("role", "status");
   c.open.type = "button";
   c.open.setAttribute("aria-label", `Change ${name}’s tuning`);
   c.open.onclick = () => openForm(c);
   c.set.append(c.now, c.open, c.said);
-  c.card.append(c.top, c.figs, c.set);
+  c.card.append(c.top, c.fault, c.figs, c.set);
   return c;
 }
 
@@ -133,9 +144,9 @@ function draw(c, r, admin) {
   if (TUNERS[kind]) badges.append(el("span", "badge tuner", TUNERS[kind]));
   const site = r.site.replace(/^SITE\s+/, "").split(/\s+/), loc = site.shift();       // "SITE JO01AJ Petts Wood"
   c.top.replaceChildren(el("b", "", r.name), el("span", "site", [admin && r.owner, site.join(" "), loc === "-" ? "" : loc].filter(Boolean).join(" · ")), badges);
-  const figs = r.fault ? [r.fault] : heard ? figures(r) : [];
-  if (r.version) figs.push("version " + r.version.split(/\s+/)[0]);
+  const figs = [...(heard && !r.fault ? figures(r) : ["", "", "", "", ""]), r.version ? "version " + r.version.split(/\s+/)[0] : ""];
   c.figs.replaceChildren(...figs.map(f => el("span", "", f)));
+  c.fault.textContent = r.fault || ""; c.fault.hidden = !r.fault;
   c.set.hidden = !r.set;
   if (!r.set) return closeForm(c);
   c.now.textContent = (r.sending ? "Changing to " : "Set to ") + tuning(r);
