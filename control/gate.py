@@ -127,6 +127,16 @@ class Hub:
             return self.line
 
 
+class H3(H3Connection):
+    """aioquic announces only WebTransport draft 2, which Chrome and Firefox
+    use. Safari, and so every browser on an iPhone, gives up without a word
+    unless draft 7's setting is there too (aioquic issue 644). 1 is one session
+    a connection, which is all a page uses and needs no flow control."""
+
+    def _get_local_settings(self):
+        return {**super()._get_local_settings(), 0xC671706A: 1}
+
+
 class Page(QuicConnectionProtocol):
     hub = token = None
     count = 0
@@ -134,13 +144,18 @@ class Page(QuicConnectionProtocol):
     def __init__(self, *a, **k):
         super().__init__(*a, **k)
         self.http = self.task = self.session = None
+        self.refused = False
 
     def quic_event_received(self, event):
         if isinstance(event, ProtocolNegotiated) and event.alpn_protocol in H3_ALPN:
-            self.http = H3Connection(self._quic, enable_webtransport=True)
+            self.http = H3(self._quic, enable_webtransport=True)
         elif isinstance(event, ConnectionTerminated):
             if self.task:
                 self.task.cancel()
+            elif self.http and self.session is None and not self.refused:
+                theirs = getattr(self.http, "received_settings", None) or {}
+                print(f"a browser called and gave up: code {event.error_code} {event.reason_phrase!r}, "
+                      f"its settings {' '.join(f'{k:x}={v}' for k, v in theirs.items()) or 'none'}", flush=True)
         if self.http:
             for e in self.http.handle_event(event):
                 self.h3(e)
@@ -154,8 +169,13 @@ class Page(QuicConnectionProtocol):
                   and self.session is None and Page.count < MAX_PAGES)
             if ok:
                 self.session = e.stream_id
-            self.http.send_headers(e.stream_id, [(b":status", b"200" if ok else b"403"),
-                                                 (b"sec-webtransport-http3-draft", b"draft02")], end_stream=not ok)
+            else:
+                self.refused = True
+                print("refused a call: wrong link, or too many pages open", flush=True)
+            reply = [(b":status", b"200" if ok else b"403")]
+            if b"sec-webtransport-http3-draft02" in h:
+                reply.append((b"sec-webtransport-http3-draft", b"draft02"))
+            self.http.send_headers(e.stream_id, reply, end_stream=not ok)
             self.transmit()
         elif isinstance(e, WebTransportStreamDataReceived):
             # The page opens one stream and says anything at all; it is
