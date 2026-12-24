@@ -29,6 +29,12 @@ button.main{background:#e4002b;border-color:#e4002b;color:#fff}button:disabled{o
 :focus-visible{outline:3px solid #7fb2ff;outline-offset:2px}
 .wrong{color:var(--bad);margin:.3rem 0}
 details{margin-top:1.5rem}summary{cursor:pointer;color:var(--dim)}
+.set{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1rem;margin-top:.6rem}
+.set button{padding:.3rem .8rem;font-size:.9rem}
+.tune{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.2rem 1rem;margin-top:.7rem;padding:.8rem 0 0;border:0;border-top:1px solid var(--line);border-radius:0;max-width:30rem}
+.tune input{text-transform:none;margin:.3rem 0}
+.tune .wide{grid-column:1/-1;margin:.2rem 0}.tune .go{display:flex;gap:.7rem}
+.ok-text{color:var(--ok)}
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem 1rem;padding:.6rem 0;border-bottom:1px solid var(--line)}
 .row button{margin-left:auto;padding:.3rem .8rem;font-size:.9rem}
 [hidden]{display:none!important}
@@ -47,7 +53,7 @@ details{margin-top:1.5rem}summary{cursor:pointer;color:var(--dim)}
 <div id="in" hidden>
 <div id="list"></div>
 <details><summary id="count">Signed-in browsers</summary><div id="browsers"></div></details>
-<p class="note">For now this page only shows your receivers. Changing their settings comes next.</p>
+<p class="note" id="note"></p>
 </div>
 </main>
 <script>
@@ -81,31 +87,110 @@ function figures(r) {
   return out;
 }
 
+const cards = new Map();                         // name -> its card, kept, so that a half-typed form isn't redrawn
+
 function show(d) {
   $("sign").hidden = true; $("in").hidden = false;
   showBrowsers(d);
   if (d.error) return say(d.error, true);
-  const box = document.createDocumentFragment();
-  for (const r of d.receivers) {
-    const card = el("article"), top = el("div", "top"), badges = el("span", "badges"), figs = el("div", "figs");
-    const heard = r.heard_s >= 0 && r.heard_s <= 30;
-    const [cls, text] = r.fault ? ["bad", "TUNER FAULT"] : r.on_air ? ["ok", "ON AIR"] : heard ? ["", "NO SIGNAL"] : ["bad", "NOT HEARD"];
-    badges.append(el("span", "badge " + cls, text));
-    const kind = r.tuner.trim().toLowerCase();
-    if (TUNERS[kind]) badges.append(el("span", "badge tuner", TUNERS[kind]));
-    const site = r.site.replace(/^SITE\s+/, "").split(/\s+/), loc = site.shift();       // "SITE JO01AJ Petts Wood"
-    top.append(el("b", "", r.name), el("span", "site", [d.admin && r.owner, site.join(" "), loc === "-" ? "" : loc].filter(Boolean).join(" · ")), badges);
-    for (const f of r.fault ? [r.fault] : heard ? figures(r) : []) figs.append(el("span", "", f));
-    if (r.version) figs.append(el("span", "", "version " + r.version.split(/\s+/)[0]));
-    card.append(top, figs);
-    box.append(card);
+  const names = d.receivers.map(r => r.name);
+  if (names.join("\n") !== [...cards.keys()].join("\n") || !names.length) {
+    const had = new Map(cards);
+    cards.clear();
+    for (const n of names) cards.set(n, had.get(n) || newCard(n));
+    $("list").replaceChildren(...[...cards.values()].map(c => c.card));
+    if (!names.length) $("list").append(el("p", "", d.admin ? "The hub has no remote receivers." : `The hub has no receivers in ${d.call}’s name yet.`));
   }
-  if (!d.receivers.length) box.append(el("p", "", d.admin ? "The hub has no remote receivers." : `The hub has no receivers in ${d.call}’s name yet.`));
-  $("list").replaceChildren(box);
+  for (const r of d.receivers) draw(cards.get(r.name), r, d.admin);
+  $("note").textContent = !d.receivers.some(r => r.owner === d.call) ? "" : d.receivers.some(r => r.set)
+    ? "You can change your own receivers here." + (d.admin ? " Other members’ are only shown." : "")
+    : "For now this page only shows your receivers.";
   say(`${d.call}: live, updated ` + new Date().toLocaleTimeString("en-GB"));
 }
 
-let send = () => {}, drawn = "";
+function newCard(name) {
+  const c = {name, card: el("article"), top: el("div", "top"), figs: el("div", "figs"), set: el("div", "set"),
+             now: el("span"), said: el("span"), open: el("button", "", "Change"), form: null, r: null};
+  c.said.setAttribute("role", "status");
+  c.open.type = "button";
+  c.open.setAttribute("aria-label", `Change ${name}’s tuning`);
+  c.open.onclick = () => openForm(c);
+  c.set.append(c.now, c.open, c.said);
+  c.card.append(c.top, c.figs, c.set);
+  return c;
+}
+
+const tuner = r => (r.tuner.trim() || (r.set && r.set.tuner) || "").toLowerCase();        // the hub remembers it while the receiver is off
+const knucker = r => tuner(r) === "knucker";
+const tuning = r => `${(r.set.freq_khz / 1000).toFixed(3)} MHz, ${r.set.sr} ${knucker(r) ? "kHz bandwidth" : "kS/s"}`;
+
+function draw(c, r, admin) {
+  c.r = r;
+  const badges = el("span", "badges"), heard = r.heard_s >= 0 && r.heard_s <= 30;
+  const [cls, text] = r.fault ? ["bad", "TUNER FAULT"] : r.on_air ? ["ok", "ON AIR"] : heard ? ["", "NO SIGNAL"] : ["bad", "NOT HEARD"];
+  badges.append(el("span", "badge " + cls, text));
+  const kind = tuner(r);
+  if (TUNERS[kind]) badges.append(el("span", "badge tuner", TUNERS[kind]));
+  const site = r.site.replace(/^SITE\s+/, "").split(/\s+/), loc = site.shift();       // "SITE JO01AJ Petts Wood"
+  c.top.replaceChildren(el("b", "", r.name), el("span", "site", [admin && r.owner, site.join(" "), loc === "-" ? "" : loc].filter(Boolean).join(" · ")), badges);
+  const figs = r.fault ? [r.fault] : heard ? figures(r) : [];
+  if (r.version) figs.push("version " + r.version.split(/\s+/)[0]);
+  c.figs.replaceChildren(...figs.map(f => el("span", "", f)));
+  c.set.hidden = !r.set;
+  if (!r.set) return closeForm(c);
+  c.now.textContent = (r.sending ? "Changing to " : "Set to ") + tuning(r);
+  if (r.sending) tell(c, heard ? "Sending it to the receiver…" : "Saved. The receiver isn’t connected: it gets this when it’s back.", "site");
+  else if (c.wasSending) tell(c, "Done: the receiver has it.", "ok-text");
+  c.wasSending = r.sending;
+  if (c.form) c.onAir.hidden = !r.on_air;
+}
+function tell(c, text, cls) { if (c.said.textContent !== text) c.said.textContent = text; c.said.className = cls; }
+
+function closeForm(c) {
+  if (c.form) c.form.remove();
+  c.form = null; c.open.hidden = false;
+}
+function openForm(c) {
+  const r = c.r, k = knucker(r), f = c.form = el("form", "tune"), id = "f" + Math.random().toString(36).slice(2);
+  const field = (label, value, mode) => {
+    const w = el("div"), l = el("label", "", label), i = el("input");
+    i.id = id + mode; l.htmlFor = i.id; i.inputMode = mode; i.autocomplete = "off"; i.value = value; i.maxLength = 12;
+    w.append(l, i); f.append(w);
+    return i;
+  };
+  const freq = field("Frequency, MHz", (r.set.freq_khz / 1000).toFixed(3), "decimal");
+  const sr = field(k ? "Bandwidth, kHz" : "Symbol rate, kS/s", r.set.sr, "numeric");
+  const wrong = c.wrong = el("p", "wrong wide"), go = el("div", "go wide"), send1 = c.go = el("button", "main", "Send"), no = el("button", "", "Cancel");
+  wrong.setAttribute("role", "alert");
+  c.onAir = el("p", "wrong wide", "It’s on air now: whoever is watching will lose the picture while it retunes.");
+  c.onAir.hidden = !r.on_air;
+  no.type = "button";
+  no.onclick = () => { closeForm(c); c.open.focus(); };
+  go.append(send1, no);
+  f.append(c.onAir, wrong, go);
+  f.onsubmit = e => {
+    e.preventDefault();
+    const mhz = freq.value.trim().replace(",", "."), s = sr.value.trim(), [lo, hi] = k ? [125, 8000] : [25, 27500];
+    const khz = Math.round(mhz * 1000);
+    wrong.textContent = !/^\d+(\.\d{1,3})?$/.test(mhz) || khz < 50000 || khz > 2500000 ? "The frequency is in MHz, from 50 to 2500, such as 437.000."
+      : !/^\d+$/.test(s) || +s < lo || +s > hi ? `The ${k ? "bandwidth" : "symbol rate"} is a whole number from ${lo} to ${hi}.` : "";
+    if (wrong.textContent) return;
+    if (!send({tune: {name: c.name, freq_khz: khz, sr: +s}})) return wrong.textContent = "Not connected to the hub just now: try again in a moment.";
+    send1.disabled = true;
+  };
+  c.open.hidden = true;
+  tell(c, "", "");
+  c.card.append(f);
+  freq.focus(); freq.select();
+}
+function tuned(t) {
+  const c = cards.get(t.name);
+  if (!c) return;
+  if (t.ok) { closeForm(c); tell(c, t.text || (c.r.heard_s >= 0 && c.r.heard_s <= 30 ? "Sent." : "Saved. The receiver isn’t connected: it gets this when it’s back."), "site"); }
+  else if (c.form) { c.wrong.textContent = t.text; c.go.disabled = false; }
+}
+
+let send = () => false, drawn = "";
 
 function showBrowsers(d) {
   const now = JSON.stringify([d.browsers, d.admin]);
@@ -212,7 +297,7 @@ async function call(code, up) {
     wt.closed.catch(() => {});
     await late(wt.ready, 12000, "no answer");
     const s = await wt.createBidirectionalStream(), out = s.writable.getWriter(), rd = s.readable.getReader(), dec = new TextDecoder();
-    send = m => out.write(bytes(JSON.stringify(m) + "\n")).catch(() => {});
+    send = m => { out.write(bytes(JSON.stringify(m) + "\n")).catch(() => {}); return true; };
     send({hello: 1});
     for (let buf = ""; ;) {
       const {value, done} = await late(rd.read(), 15000, "gone quiet");
@@ -231,11 +316,15 @@ async function call(code, up) {
           }
           send(a);
         } else if (m.sign_in) return m.sign_in;
+        else if (m.tuned) tuned(m.tuned);
         else { await up(); show(m); }
       }
     }
   } finally {
-    send = () => {};
+    send = () => false;
+    for (const c of cards.values()) if (c.form && c.go.disabled) {      // no telling whether that one arrived
+      c.go.disabled = false; c.wrong.textContent = "The line dropped: check what it’s set to before sending again.";
+    }
     try { wt && wt.close(); } catch (_) {}
   }
 }

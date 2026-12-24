@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Lynx Control, step 2: members sign in and see their own receivers.
+"""Lynx Control: members sign in, see their own receivers and retune them.
 
-Look, don't touch: it can't change a receiver or the hub. Changing settings
-is step 3.
+The one thing that it can change is a receiver's frequency and symbol rate or
+bandwidth, for its owner only. The admin sees everybody's but changes only
+their own here (the hub's own page changes any). A hub older than 0.36.0 can't
+take a change from here, so then it only shows.
 
     page in a browser <--WebTransport, one UDP port--> this <--loopback--> Lynx-Edge
 
@@ -47,6 +49,8 @@ import re
 import secrets
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 
 import aioquic.asyncio.server
@@ -158,7 +162,8 @@ def receiver(s, owner):
     return {"name": s["name"], "owner": owner, "on_air": bool(s.get("on_air")), "heard_s": r.get("heard_s", -1),
             "status": r.get("status", "") if fresh else "", "quality": r.get("quality", "") if fresh else "",
             "site": r.get("site", ""), "tuner": r.get("tuner", ""), "version": r.get("version", ""),
-            "fault": r.get("fault", "")}
+            "fault": r.get("fault", ""), "set": (r.get("manage") or {}).get("set"),
+            "sending": (r.get("manage") or {}).get("state") == "sending"}
 
 
 class Hub:
@@ -195,6 +200,24 @@ class Hub:
             say(f"Lynx-Edge at {self.url}: {type(e).__name__}: {e}")
             self.receivers, self.error = [], "The hub's own program isn't answering."
         self.at = time.monotonic()
+
+    def tune(self, name, freq_khz, sr, by):
+        """Ask the hub to retune a receiver; it checks the owner again. (done, what to say)"""
+        q = urllib.request.Request(f"{self.url}/api/hub/receiver/{urllib.parse.quote(name, safe='')}/tune",
+                                   json.dumps({"freq_khz": freq_khz, "sr": sr, "by": by}).encode(),
+                                   {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(q, timeout=5) as r:
+                return True, "" if json.load(r).get("changed") else "It’s set to that already."
+        except urllib.error.HTTPError as e:
+            try:
+                why = json.load(e).get("detail")
+            except ValueError:
+                why = None
+            return False, why if isinstance(why, str) else "The hub wouldn’t take that."
+        except Exception as e:
+            say(f"Lynx-Edge at {self.url}: {type(e).__name__}: {e}")
+            return False, "The hub’s own program isn’t answering: nothing has been changed."
 
     async def fresh(self, signing_in=False):
         async with self.lock:
@@ -392,11 +415,21 @@ class Page(QuicConnectionProtocol):
         everyone = bool(Page.admin) and call == Page.admin
         mine = lambda c: everyone or c == call
         return {"call": call, "admin": everyone, "error": Page.hub.error,
-                "receivers": [r for r in Page.hub.receivers if mine(r["owner"])],
+                "receivers": [r if r["owner"] == call else {**r, "set": None} for r in Page.hub.receivers if mine(r["owner"])],
                 "browsers": [{"id": i, "call": Page.hub.calls[b["code"]], "device": b["device"], "first": b["first"],
                               "last": b["last"], "me": i == self.me}
                              for i, b in sorted(Page.browsers.all.items(), key=lambda x: -x[1]["last"])
                              if b["code"] in Page.hub.calls and mine(Page.hub.calls[b["code"]])]}
+
+    async def tune(self, t):
+        name, f, sr = t.get("name"), t.get("freq_khz"), t.get("sr")
+        call = self.call()
+        if not call or not any(r["name"] == name and r["owner"] == call and r["set"] for r in Page.hub.receivers):
+            return {"name": str(name)[:64], "ok": False, "text": "That isn’t a receiver you can change here."}
+        ok, text = await asyncio.to_thread(Page.hub.tune, name, f, sr, call)
+        say(f"{call} asked for {name} on {str(f)[:12]} kHz, {str(sr)[:8]}: {'done' if ok else 'refused'}{' (' + text + ')' if text else ''}")
+        Page.hub.at = -1e9              # so that the page has the new settings at once
+        return {"name": name, "ok": ok, "text": text}
 
     async def feed(self):
         while True:
@@ -411,6 +444,9 @@ class Page(QuicConnectionProtocol):
                 async with asyncio.timeout(EVERY):
                     m = await self.lines.get()
             except TimeoutError:
+                continue
+            if isinstance(m.get("tune"), dict):
+                self.send({"tuned": await self.tune(m["tune"])})
                 continue
             gone = m.get("remove")
             for b in v["browsers"]:         # its own member's only, or any for the admin
