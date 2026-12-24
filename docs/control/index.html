@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Lynx Control</title>
+<style>
+:root{--bg:#1b1b20;--card:#24242b;--ink:#f1f1f4;--dim:#a3a3ae;--line:#383842;--ok:#5fc465;--wait:#eaa23b;--bad:#f0685e;--tuner:#3c4a63}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:60rem;margin:0 auto;padding:1.25rem 1rem 3rem}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:.25rem 1rem;margin-bottom:1rem}
+h1{font-size:1.4rem;margin:0}
+#state{color:var(--dim)}#state.bad{color:var(--bad)}
+article{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.8rem 1rem;margin:.6rem 0}
+.top,.figs{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem .7rem}
+.top b{font-size:1.1rem;overflow-wrap:anywhere}.site{color:var(--dim)}
+.badges{margin-left:auto;display:flex;gap:.4rem}
+.badge{border-radius:99px;padding:.15rem .7rem;font-size:.8rem;font-weight:700;color:#141418;background:var(--wait);white-space:nowrap}
+.badge.ok{background:var(--ok)}.badge.bad{background:var(--bad)}.badge.tuner{background:var(--tuner);color:var(--ink)}
+.figs{color:var(--dim);margin-top:.35rem;gap:.2rem 1.5rem;font-variant-numeric:tabular-nums}
+.note{color:var(--dim);font-size:.9rem}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Lynx Control</h1><span id="state" role="status">Starting…</span></header>
+<div id="list"></div>
+<p class="note">A test: it shows the remote receivers live and can’t change anything.</p>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const TUNERS = {minitiouner: "MiniTiouner", picotuner: "PicoTuner", knucker: "Knucker"};
+function say(text, bad) { $("state").textContent = text; $("state").className = bad ? "bad" : ""; }
+
+// Everything from the hub goes in as text, never as HTML.
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function figures(r) {
+  const st = r.status.trim().split(/\s+/), word = st[2] || "", q = {};
+  let last = null;
+  for (const t of r.quality.trim().split(/\s+/)) {
+    const m = t.match(/^\$([A-Za-z0-9]+),(.*)$/);
+    if (m) q[last = m[1]] = m[2]; else if (last && t) q[last] += " " + t;
+  }
+  const locked = !!word && !["search", "lost", "header"].includes(word.toLowerCase());
+  const out = [locked ? (word === "LOCKED" ? "locked" : word) : "no lock"];
+  if (locked && q["12"]) out.push(`MER ${q["12"]} dB`);
+  if (locked && q.SNR) out.push(`SNR ${q.SNR} dB`);
+  if (q["85"]) out.push(`${q["85"]} dBm`); else if (q.SSI) out.push(`level ${q.SSI}%`);
+  if (st[1]) out.push(`${st[1]} MHz`);
+  if (q.BW) out.push(`${q.BW} kHz bandwidth`); else if (q["9"]) out.push(`${q["9"]} kS/s`);
+  return out;
+}
+
+function show(d) {
+  if (d.error) return say(d.error, true);
+  const box = document.createDocumentFragment();
+  for (const r of d.receivers) {
+    const card = el("article"), top = el("div", "top"), badges = el("span", "badges"), figs = el("div", "figs");
+    const heard = r.heard_s >= 0 && r.heard_s <= 30;
+    const [cls, text] = r.fault ? ["bad", "TUNER FAULT"] : r.on_air ? ["ok", "ON AIR"] : heard ? ["", "NO SIGNAL"] : ["bad", "NOT HEARD"];
+    badges.append(el("span", "badge " + cls, text));
+    const kind = r.tuner.trim().toLowerCase();
+    if (TUNERS[kind]) badges.append(el("span", "badge tuner", TUNERS[kind]));
+    const site = r.site.replace(/^SITE\s+/, "").split(/\s+/), loc = site.shift();       // "SITE JO01AJ Petts Wood"
+    top.append(el("b", "", r.name), el("span", "site", [site.join(" "), loc === "-" ? "" : loc].filter(Boolean).join(" · ")), badges);
+    for (const f of r.fault ? [r.fault] : heard ? figures(r) : []) figs.append(el("span", "", f));
+    if (r.version) figs.append(el("span", "", "version " + r.version.split(/\s+/)[0]));
+    card.append(top, figs);
+    box.append(card);
+  }
+  if (!d.receivers.length) box.append(el("p", "", "The hub has no remote receivers."));
+  $("list").replaceChildren(box);
+  say("Live, updated " + new Date().toLocaleTimeString("en-GB"));
+}
+
+async function run() {
+  const m = location.hash.match(/^#([A-Za-z0-9.-]+:\d+)\/([0-9a-f]{64})\/([\w-]+)$/);
+  if (!m) return say("Open this with the whole link that the hub gave you.", true);
+  if (!("WebTransport" in window)) return say("This browser is too old: it needs WebTransport (Safari 26.4, or a current Chrome, Edge or Firefox).", true);
+  const value = Uint8Array.from(m[2].match(/../g), h => parseInt(h, 16));
+  for (let wait = 2; ; wait = Math.min(wait * 2, 30)) {
+    let wt;
+    try {
+      say("Calling the hub…");
+      wt = new WebTransport(`https://${m[1]}/${m[3]}`, {serverCertificateHashes: [{algorithm: "sha-256", value}]});
+      wt.closed.catch(() => {});
+      await Promise.race([wt.ready, new Promise((_, no) => setTimeout(no, 12000, new Error("no answer")))]);
+      const s = await wt.createBidirectionalStream();
+      await s.writable.getWriter().write(new TextEncoder().encode("hello\n"));
+      const rd = s.readable.getReader(), dec = new TextDecoder();
+      for (let buf = ""; ;) {
+        let quiet;
+        const {value: v, done} = await Promise.race([rd.read(),
+          new Promise((_, no) => { quiet = setTimeout(no, 15000, new Error("gone quiet")); })]).finally(() => clearTimeout(quiet));
+        if (done) throw new Error("closed");
+        buf += dec.decode(v, {stream: true});
+        const lines = buf.split("\n");
+        buf = lines.pop();
+        for (const l of lines) show(JSON.parse(l));
+        wait = 2;
+      }
+    } catch (e) {
+      console.log(e);
+      say(`Can’t reach the hub (${e.message || e}). Trying again in ${wait} s.`, true);
+      try { wt && wt.close(); } catch (_) {}
+    }
+    await new Promise(r => setTimeout(r, wait * 1000));
+  }
+}
+addEventListener("hashchange", () => location.reload());
+run();
+</script>
+</body>
+</html>
