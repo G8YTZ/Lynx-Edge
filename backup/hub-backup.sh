@@ -16,7 +16,7 @@ umask 077
 
 HUB="justin_g8ytz@batc.org.uk" PORT=22020
 FOLDER="/volume1/LynxBackup"
-KEEP_DAYS=30 KEEP_MONTHLY=12         # every night's for a month, then the first of each month's for a year
+KEEP_DAYS=30 KEEP_MONTHLY=12         # every copy for a month, then those of the first of each month for a year
 
 HOME_DIR="${LYNX_BACKUP_HOME:-$HOME/.lynx-backup}"
 [ "$(basename "$(dirname "$(readlink -f "$0")")")" = ".lynx-backup" ] && HOME_DIR=$(dirname "$(readlink -f "$0")")
@@ -34,11 +34,11 @@ fetch() {                               # -4: a name can also lead to an IPv6 ad
 copy() {
     [ -f "$KEY" ] && [ -f "$PASS" ] || die "not set up yet: bash $0 setup"
     [ -d "$FOLDER" ] || die "the folder $FOLDER isn't there."
-    local new="$FOLDER/hub-$(date +%F).tar.gz.enc" tmp="$HOME_DIR/new.enc" list said="$HOME_DIR/ssh.log"
+    local new="$FOLDER/hub-$(date +%F-%H%M).tar.gz.enc" tmp="$HOME_DIR/new.enc" list said="$HOME_DIR/ssh.log"
     rm -f "$tmp"
     local n got=""
     for n in 1 2 3; do                  # a file may change as it is read, or the line drop
-        [ $n = 1 ] || sleep "${LYNX_BACKUP_WAIT:-60}"
+        [ $n = 1 ] || { echo "Couldn't fetch it ($(tail -n 1 "$said")). Trying again in a minute..."; sleep "${LYNX_BACKUP_WAIT:-60}"; }
         fetch "$said" "$tmp" && { got=1; break; }
     done
     [ -n "$got" ] || die "couldn't fetch it from $HUB: $(tail -n 3 "$said" | tr '\n' ' ')"
@@ -57,16 +57,16 @@ copy() {
 tidy() {                                # only ever after a good copy, and only our own files
     local f d daily monthly
     daily=$(date -d "-$KEEP_DAYS days" +%F) monthly=$(date -d "-$KEEP_MONTHLY months" +%F)
-    for f in "$FOLDER"/hub-????-??-??.tar.gz.enc; do
+    for f in "$FOLDER"/hub-????-??-??.tar.gz.enc "$FOLDER"/hub-????-??-??-????.tar.gz.enc; do   # the first kind: before the time was in the name
         [ -e "$f" ] || continue
-        d=$(basename "$f"); d=${d#hub-}; d=${d%.tar.gz.enc}
+        d=$(basename "$f"); d=${d#hub-}; d=${d:0:10}
         if [[ "$d" < "$daily" ]] && { [ "${d: -2}" != 01 ] || [[ "$d" < "$monthly" ]]; }; then rm -f "$f"; fi
     done
 }
 
 howto() {
     cat > "$FOLDER/HOW TO RESTORE.txt" <<'T'
-Each file here is one night's copy of the hub's settings and Lynx Control's
+Each file here, named by its date and time, is one copy of the hub's settings and Lynx Control's
 keys, encrypted. You need the passphrase shown when the backup was set up.
 
 On a Mac or Linux, in a new empty folder (it asks for the passphrase):
