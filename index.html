@@ -251,6 +251,11 @@
             <div id="codeList"></div>
             <div style="display:flex;gap:6px;align-items:end;margin-top:6px"><label style="max-width:180px">Member's callsign<input id="codeCall" placeholder="e.g. G4XYZ" style="text-transform:uppercase"></label>
               <button class="b" style="white-space:nowrap" onclick="issueCode()">Issue code</button></div></div>
+          <div class="wide"><h3 style="margin:6px 0">Admin codes: for Lynx Control only</h3>
+            <div id="adminList"></div>
+            <div style="display:flex;gap:6px;align-items:end;margin-top:6px"><label style="max-width:180px">Admin's callsign<input id="adminCall" placeholder="e.g. G4XYZ" style="text-transform:uppercase"></label>
+              <button class="b" style="white-space:nowrap" onclick="issueCode('admin')">Issue admin code</button></div>
+            <div class="hint">Whoever signs in to Lynx Control with one can approve receivers, issue and cancel members' codes, and retune or update any receiver. It can't join a receiver to the hub. One each, never shared: Cancel (then Save) puts that admin out at once. They can only be issued here.</div></div>
           <div class="wide hint" id="joinCodeNote">Send each member their own code yourself: they type it on the receiver's set-up page, or after the join command, and can use it for each receiver they have. The hub knows whose receiver it is from the code, so the owner's callsign is filled in at Approve and fixed. A code carries this hub's public address (above) and control port, so no image or published file has to; any request without a valid code is ignored and never shows here. Cancel (then Save) stops new requests with that code only; receivers already approved, and their asking again by themselves, aren't affected. Issue new codes if this hub's address or control port changes. <b id="joinDropped"></b></div>
         </div>
         <div class="grid" style="margin-bottom:10px"><div><label>Receivers' port (UDP)<input data-k="hub.rx_port" type="number" min="0" max="65535"></label></div>
@@ -596,19 +601,31 @@ function drawCodes() {
       <button class="b" onclick="copyUrl(this)">Copy</button><button class="b" onclick="cancelCode(-1)">Cancel</button>
       <span class="hint">the old shared code: owner typed at Approve</span></div>`);
   el.innerHTML = rows.join("") || `<div class="hint">None yet.</div>`;
+  const ad = document.getElementById("adminList");
+  if (ad) ad.innerHTML = (cfg.hub.admin_codes || []).map((e, i) => `<div style="display:flex;gap:6px;align-items:center;margin:4px 0">
+      <b style="min-width:90px">${esc(e.call)}</b><input readonly value="${esc(e.code)}" style="font-family:ui-monospace,monospace;letter-spacing:1px">
+      <button class="b" onclick="copyUrl(this)">Copy</button><button class="b" onclick="cancelAdmin(${i})">Cancel</button>
+      <span class="hint" style="white-space:nowrap">${e.at ? "issued " + new Date(e.at * 1000).toLocaleDateString() : ""}</span></div>`).join("") || `<div class="hint">None yet.</div>`;
 }
-async function issueCode() {
+function cancelAdmin(i) {
   collect();
-  const call = $("#codeCall").value.trim().toUpperCase();
-  if (!/^[A-Z0-9]{1,4}[0-9][A-Z0-9\/]{0,8}$/.test(call)) return setMsg("Type the member's callsign first, such as G4XYZ", "err");
-  const list = cfg.hub.member_codes = cfg.hub.member_codes || [];
+  const who = cfg.hub.admin_codes[i].call;
+  if (!confirm(`Cancel ${who}'s admin code? Once saved, every browser signed in with it is out.`)) return;
+  cfg.hub.admin_codes.splice(i, 1);
+  drawCodes(); setMsg(`Cancelled ${who}'s admin code: Save to make it final`, "ok");
+}
+async function issueCode(kind) {
+  collect();
+  const admin = kind === "admin", box = $(admin ? "#adminCall" : "#codeCall"), call = box.value.trim().toUpperCase();
+  if (!/^[A-Z0-9]{1,4}[0-9][A-Z0-9\/]{0,8}$/.test(call)) return setMsg(`Type the ${admin ? "admin" : "member"}'s callsign first, such as G4XYZ`, "err");
+  const key = admin ? "admin_codes" : "member_codes", list = cfg.hub[key] = cfg.hub[key] || [];
   if (list.some(e => e.call === call) && !confirm(`${call} already has a code. Issue another as well? (Cancel the old one if it got out.)`)) return;
   try {
     const r = await api("/api/hub/join_code", {method: "POST", body: JSON.stringify({host: cfg.hub.public_host, ip: cfg.hub.public_ip || "", port: cfg.hub.control_port})});
     list.push({call, code: r.code, at: Math.floor(Date.now() / 1000)});
-    $("#codeCall").value = ""; drawCodes();
+    box.value = ""; drawCodes();
     if (!cfg.hub.public_ip) { cfg.hub.public_ip = r.ip; const pi = document.getElementById("pubIp"); if (pi) pi.value = r.ip; }
-    setMsg(`Enigma code for ${call}, pointing at ${r.ip} port ${r.port}: Save to use it`, "ok");
+    setMsg(`${admin ? "Admin code" : "Enigma code"} for ${call}, pointing at ${r.ip} port ${r.port}: Save to use it`, "ok");
   } catch (e) { setMsg(e.message, "err"); }
 }
 function cancelCode(i) {
@@ -793,7 +810,7 @@ async function loadCfg() {
   cfg = await api("/api/config");
   cfg.snmp = Object.assign({enabled: false, port: 161, community: "public"}, cfg.snmp || {});
   cfg.hub = Object.assign({enabled: false, port: 8890, latency_ms: 500, max_viewers: 20, public_host: "",
-    local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, join_open: true, join_code: "", member_codes: [], public_ip: "", rx_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
+    local_stream: "", local_max: 0, streams: [], receivers: [], control_port: 0, join_open: true, join_code: "", member_codes: [], admin_codes: [], codes_v: 0, public_ip: "", rx_port: 0, publish_allow: ["127.0.0.1/32", "192.168.0.0/16"]}, cfg.hub || {});
   $("#hubStreams").value = cfg.hub.streams.map(x => x.max ? `${x.name}:${x.max}` : x.name).join(", ");
   $("#hubAllow").value = cfg.hub.publish_allow.join(", ");
   $("#hubAlt").value = (cfg.hub.alt_hosts || []).join(", ");

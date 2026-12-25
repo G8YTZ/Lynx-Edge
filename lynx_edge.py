@@ -45,7 +45,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.38.0"
+VERSION = "0.39.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -97,14 +97,16 @@ def load_config() -> dict:
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     validate(data)
-    if wifi_secrets_off_disk(data) or not CONFIG_PATH.exists():
-        save_config(data)
+    if wifi_secrets_off_disk(data) or not CONFIG_PATH.exists() or os.stat(CONFIG_PATH).st_mode & 0o077:
+        save_config(data)               # the last: one from before 0.39.0, which others on this machine could read
     return data
 
 
 def save_config(data: dict) -> None:
+    # For this user only: it holds every key, passphrase and Enigma code.
     tmp = CONFIG_PATH.with_suffix(".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
+    tmp.unlink(missing_ok=True)         # an old one would keep its own permissions
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     os.replace(tmp, CONFIG_PATH)
 
@@ -145,6 +147,59 @@ def check_join_code(old: dict, new: dict) -> None:
             raise ValueError(f"Enigma codes: {call}'s code is listed twice")
         seen.add(code)
         e["call"] = call
+    # Admin codes sign in to Lynx Control (control/gate.py) with an admin's
+    # powers, and do nothing else: member_codes() leaves them out, so no
+    # receiver can join with one, and a member's code gives no powers.
+    had = {norm_join_code(e.get("code")) for e in old.get("admin_codes") or []}
+    for e in new.get("admin_codes") or []:
+        call, code = str(e.get("call", "") or "").strip().upper(), norm_join_code(e.get("code"))
+        if not CALL_RE.match(call):
+            raise ValueError(f"Admin codes: '{call}' isn't a callsign")
+        if code in seen or (code not in had and not read_join_code(code)):
+            raise ValueError(f"Admin code for {call}: press Issue admin code to make one")
+        seen.add(code)
+        e["call"] = call
+
+
+def check_fresh(old: dict, new: dict) -> None:
+    """A dashboard opened before an admin approved a receiver, or issued or
+    cancelled a code, on Lynx Control doesn't have it, and saving would undo
+    it: the new receiver would be deleted. codes_v counts those changes."""
+    if int(new.get("codes_v", 0) or 0) < int(old.get("codes_v", 0) or 0):
+        raise ValueError("Not saved: a receiver or an Enigma code was changed from Lynx Control since this page was opened. "
+                         "Reload the page, then make your change again")
+
+
+def set_member_code(do: str, call: str, by: str) -> str:
+    """Issue a member's Enigma code, in place of any they have, or cancel it,
+    for an admin on Lynx Control. The new code, or ""."""
+    call = str(call or "").strip().upper()
+    if not CALL_RE.match(call):
+        raise ValueError("That isn’t a callsign, such as G4XYZ.")
+    h, code = cfg.get("hub") or {}, ""
+    if do == "issue":
+        try:
+            code = api_new_join_code({"host": h.get("public_host"), "ip": h.get("public_ip"), "port": h.get("control_port")})["code"]
+        except HTTPException as e:
+            raise ValueError(str(e.detail)) from None
+    elif do != "cancel":
+        raise ValueError("Issue or cancel?")
+    with lock:
+        h = cfg.setdefault("hub", {})
+        had = h.get("member_codes") or []
+        rest = [e for e in had if str(e.get("call", "")).upper() != call]
+        if not code and len(rest) == len(had):
+            raise LookupError(f"{call} has no code.")
+        v, e = int(h.get("codes_v", 0) or 0) + 1, {"call": call, "code": code, "at": int(time.time())} if code else None
+        was = (had, h.get("codes_v", 0))
+        h["member_codes"], h["codes_v"] = rest + ([e] if e else []), v
+        try:
+            save_config(cfg)
+        except OSError:
+            h["member_codes"], h["codes_v"] = was
+            raise ValueError("The hub couldn’t save that.") from None
+    hub.add_log(f"{by} {'issued ' + call + ' a new' if code else 'cancelled ' + call + chr(8217) + 's'} Enigma code")
+    return code
 
 
 _correcting = set()     # hub keys (or names) whose owner and name Correct callsign is changing
@@ -1786,8 +1841,8 @@ TUNE_EVERY = 5
 _tuned_at = {}
 
 
-def tune_receiver(name: str, freq_khz, sr, by: str) -> dict:
-    """Retune one receiver and nothing else, for its owner's page
+def tune_receiver(name: str, freq_khz, sr, by: str, admin: bool = False) -> dict:
+    """Retune one receiver and nothing else, for its owner or an admin on Lynx Control
     (control/gate.py; Justin, 24 Dec 2026). The change goes out as any other
     does: signed with its hub key, until its heartbeat says that it has it.
     The hub's own process isn't touched, so no viewer notices. LookupError,
@@ -1799,7 +1854,7 @@ def tune_receiver(name: str, freq_khz, sr, by: str) -> dict:
         rx = next((r for r in (cfg.get("hub") or {}).get("receivers", []) if r.get("name") == name), None)
         if rx is None:
             raise LookupError("The hub has no such receiver.")
-        if not by or str(rx.get("owner") or "").upper() != by:
+        if not by or (not admin and str(rx.get("owner") or "").upper() != by):
             raise PermissionError("Only its owner can change this receiver here.")
         m = rx.get("manage") or {}
         if not rx.get("hub_key") or not m.get("freq_khz"):
@@ -2486,6 +2541,8 @@ def joins_view() -> list:
             continue                    # it has what it needs, and stopped asking
         out.append({**{k: j.get(k) for k in ("id", "code", "state", "host", "name", "locator", "had",
                                              "freq_khz", "sr", "ip", "rx", "verified", "former", "owner", "tuner")},
+                    "former_owner": next((e.get("owner", "") for e in (cfg.get("hub") or {}).get("retired_keys", [])
+                                          if e.get("name") == j.get("former")), "") if j.get("former") else "",
                     "waiting_s": int(now - j["first"]), "heard_s": int(now - j["last"]),
                     "auto_name": member_rx_name(cfg.get("hub") or {}, j["owner"], j.get("former") or "")
                     if j.get("owner") else "",
@@ -2557,6 +2614,9 @@ def approve_join(jid: str, a: dict) -> str:
         name = replaces
     elif j.get("owner"):
         name = member_rx_name(h, j["owner"], j.get("former") or "")
+    elif j.get("former") and not a.get("name"):      # from Lynx Control: a deleted one comes back as it was
+        name = j["former"]
+        a = {**a, "owner": next((e.get("owner") for e in h.get("retired_keys", []) if e.get("name") == name and e.get("owner")), "")}
     else:
         name = str(a.get("name", "")).strip()
     if not ID_RE.match(name):
@@ -2591,11 +2651,13 @@ def approve_join(jid: str, a: dict) -> str:
     rx["manage"] = m
     if j.get("tuner"):
         rx["tuner"] = j["tuner"]
+    if a.get("by"):                     # from Lynx Control: an open dashboard doesn't have this receiver
+        h["codes_v"] = int(h.get("codes_v", 0) or 0) + 1
     apply_config(new)
     if replaces:
         forget_retired(name)            # its old card's keys: this card has the name now
     j["state"], j["rx"] = "approved", name
-    hub.add_log(f"receiver {name}: approved to join (code {j['code']})")
+    hub.add_log(f"receiver {name}: approved to join (code {j['code']})" + (f" by {a['by']}" if a.get("by") else ""))
     return name
 
 
@@ -2631,6 +2693,7 @@ def ensure_output(o: dict) -> Supervised:
 def apply_config(new: dict) -> None:
     global cfg
     validate(new)
+    check_fresh(cfg.get("hub") or {}, new.get("hub") or {})
     keep_old_keys(cfg.get("hub") or {}, new.get("hub") or {})
     keep_old_control(cfg.get("hub") or {}, new.get("hub") or {})
     keep_owners(cfg.get("hub") or {}, new.get("hub") or {})
@@ -3583,7 +3646,7 @@ def _for_owner(do):
 # For Lynx Control on this machine, which has checked who is asking.
 @app.post("/api/hub/receiver/{name}/tune")
 def api_rx_tune(name: str, a: dict = Body(...)):
-    return _for_owner(lambda: tune_receiver(name, a.get("freq_khz"), a.get("sr"), a.get("by")))
+    return _for_owner(lambda: tune_receiver(name, a.get("freq_khz"), a.get("sr"), a.get("by"), a.get("admin") is True))
 
 
 @app.post("/api/hub/receiver/{name}/wifi")
@@ -3591,8 +3654,13 @@ def api_rx_wifi(name: str, a: dict = Body(...)):
     return _for_owner(lambda: owner_wifi(name, a.get("do"), a.get("ssid"), a.get("psk"), a.get("by"), a.get("open") is True))
 
 
+@app.post("/api/hub/member_code")
+def api_member_code(a: dict = Body(...)):
+    return _for_owner(lambda: {"code": set_member_code(a.get("do"), a.get("call"), a.get("by"))})
+
+
 @app.post("/api/hub/receiver/{name}/update")
-def api_rx_update(name: str, ref: str = "remote-rx-hub"):
+def api_rx_update(name: str, ref: str = "remote-rx-hub", by: str = ""):
     """Tell a receiver to update itself to a branch, signed with its hub key."""
     rx = next((r for r in (cfg.get("hub") or {}).get("receivers", []) if r.get("name") == name), None)
     if not rx or not rx.get("hub_key"):
@@ -3604,7 +3672,7 @@ def api_rx_update(name: str, ref: str = "remote-rx-hub"):
     p = next((x for x in hub.snapshot.get("paths", []) if x["name"] == name), {})
     _rx_update[name] = {"v": int(time.time()), "ref": ref, "until": time.time() + 300,
                         "from_ver": (p.get("rx_ver") or p.get("rx_stray_ver") or "")[4:], "result": None, "sent": 0}
-    hub.add_log(f"receiver {name}: asked to update to {ref}")
+    hub.add_log(f"receiver {name}: asked to update to {ref}" + (f" by {by}" if CALL_RE.match(by) else ""))
     return {"ok": True}
 
 
@@ -3764,7 +3832,7 @@ def api_hub_join(jid: str, action: str, a: dict = Body(default={})):
         j = _joins.get(jid)
         if j:
             j["state"] = "refused"
-            hub.add_log(f"a request to join (code {j['code']}) refused")
+            hub.add_log(f"a request to join (code {j['code']}) refused" + (f" by {a['by']}" if a.get("by") else ""))
         return {"ok": True}
     if action != "approve":
         raise HTTPException(400, "approve or refuse")
