@@ -15,17 +15,17 @@ h1{font-size:1.4rem;margin:0}
 #state{color:var(--dim)}#state.bad{color:var(--bad)}
 article{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:.5rem 0}
 .site{color:var(--dim)}
-.badge{flex:none;width:7rem;border-radius:99px;padding:.15rem 0;font-size:.8rem;font-weight:700;color:#141418;background:var(--wait);white-space:nowrap;text-align:center}
+.badge{flex:none;width:8rem;border-radius:99px;padding:.2rem 0;font-size:.72rem;font-weight:700;color:#141418;background:var(--wait);white-space:nowrap;text-align:center}
 .badge.ok{background:var(--ok)}.badge.bad{background:var(--bad)}.badge.tuner{background:var(--tuner);color:var(--ink)}
 /* One line for each receiver, in the same columns, to read down as well as across. */
 h2{margin:0;font:inherit}
-.line{display:grid;grid-template-columns:.8rem minmax(0,1fr) auto 7rem;align-items:center;gap:0 .7rem;width:100%;padding:.7rem 1rem;border:0;font-weight:400;text-align:left;font-variant-numeric:tabular-nums}
+.line{display:grid;grid-template-columns:.8rem minmax(0,1fr) auto 8rem;align-items:center;gap:0 .7rem;width:100%;padding:.7rem 1rem;border:0;font-weight:400;text-align:left;font-variant-numeric:tabular-nums}
 .line::before{content:"";border:.38rem solid transparent;border-left:.55rem solid var(--dim);border-right:0;transition:transform .12s}
 .line[aria-expanded=true]::before{transform:rotate(90deg)}
 .line b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .line .wide-only{display:none}
 @media(min-width:46rem){
- .line{grid-template-columns:.8rem minmax(8rem,11rem) minmax(0,1fr) 7rem 7rem 6.3rem 7rem}
+ .line{grid-template-columns:.8rem minmax(8rem,11rem) minmax(0,1fr) 7rem 7rem 6.3rem 8rem}
  .narrow-only{display:none}
  .line .unit{display:inline}
  .line .wide-only:not(.unit){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -249,10 +249,10 @@ const WIFI = {                                   // state: [badge colour, badge,
   testing: ["", "TESTING…", "The picture drops for up to 3 minutes."],
   available: ["ok", "READY", "In range, and its password works."],
   "no hub": ["bad", "NO HUB", "It joined this network, but couldn’t reach the hub from it."],
-  "not tested": ["", "NOT TESTED", "In range, but the receiver hasn’t tried it yet: press Test."],
+  "not tested": ["", "UNTESTED", "The receiver hasn’t tried this password yet: press Test."],
   "out of range": ["tuner", "NOT FOUND", "Not in range just now. The receiver looks round every 5 minutes."],
-  refused: ["bad", "REFUSED", "That network refused the password."],
-  sending: ["", "SENDING…", "On its way to the receiver."],
+  refused: ["bad", "WRONG PASSWORD", "That network refused the password."],
+  sending: ["", "SENDING…", "On its way: the receiver files it within about half a minute, then you can test it."],
   lost: ["bad", "NOT SENT", "The password didn’t reach the receiver: enter it again."],
   removing: ["", "REMOVING…", ""],
   kept: ["bad", "KEPT", "The receiver kept it: no other network has reached the hub for an hour without a break."],
@@ -288,7 +288,7 @@ function drawWifi(c) {
       n.state === "refused" && n.dbm != null && n.dbm < -75 ? "That is weak, and a weak signal can look like a wrong password." : "",
       ["available", "not tested", "out of range"].includes(n.state) ? TESTED[n.test] : "", n.keep ? "It stays until another network has reached the hub for an hour without a break." : ""].filter(Boolean).join(" ")));
     if (!d.why) {
-      const other = n.on_it && n.state !== "in use" && !d.busy;
+      const other = n.on_it && !["in use", "sending"].includes(n.state) && !d.busy;
       if (other) acts.append(
         button("Test", () => sure(c, acts, `Test ${n.ssid}? The picture drops for up to 3 minutes: the receiver joins it, checks that it can reach the hub, then goes back.`, "Test it", {do: "test", ssid: n.ssid})),
         button("Use now", () => sure(c, acts, `Move the receiver to ${n.ssid}? The picture drops while it moves. If it can’t reach the hub from there, it comes back by itself within about 3 minutes.`, "Move it", {do: "use", ssid: n.ssid})));
