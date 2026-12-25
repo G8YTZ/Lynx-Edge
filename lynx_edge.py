@@ -45,7 +45,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.39.0"
+VERSION = "0.40.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1420,6 +1420,7 @@ def write_hub_conf(h: dict) -> None:
         town = urllib.parse.quote(str(m.get("name", "") or "")[:40], safe="")
         loc = str(m.get("locator", "") or "").strip().upper()
         place = (f" town {town}" if town and len(town) < 128 else "") + (f" locator {loc}" if LOC_RE.match(loc) else "")
+        place += f" tuner {rx['tuner']}" if rx.get("tuner") in TUNERS else ""
         if place:
             lines.append(f"place {rx['name']}{place}")
     HUB_DIR.mkdir(exist_ok=True)

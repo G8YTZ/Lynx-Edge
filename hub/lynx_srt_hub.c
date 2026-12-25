@@ -30,7 +30,7 @@
  *                           it on the shared port as read:rx-g4xyz. Nothing else
  *                           can publish to that stream. "port 9902" gives it a
  *                           port of its own instead, where any stream ID will do.
- *   place rx-g4xyz town Crystal%20Palace locator JO01AK
+ *   place rx-g4xyz town Crystal%20Palace locator JO01AK tuner knucker
  *                           where a remote receiver is, %-encoded, for the
  *                           receivers' list below
  *   control 9930            the receivers' heartbeat and settings (UDP), so a
@@ -41,8 +41,9 @@
  * "list:receivers" is sent JSON, one object per message, and no video:
  *   {"v":1,"n":2}         how many receivers follow
  *   {"name":"rx-g4xyz","town":"Crystal%20Palace","locator":"JO01AK",
- *    "live":true,"rx":"438.013 G4XYZ"}
- * "live": sending now, and not known to be without a signal; "rx": frequency
+ *    "live":true,"rx":"438.013 G4XYZ","tuner":"knucker"}
+ * "tuner": minitiouner or picotuner (DVB-S/S2) or knucker (DVB-T/T2), empty if
+ * it has never said. "live": sending now, and not known to be without a signal; "rx": frequency
  * and state from its last heartbeat, empty if that is old. The whole list is
  * sent again every second, as nothing makes good a last packet lost, until
  * the caller has them all and closes; the hub does after LIST_TTL seconds. Never an address
@@ -114,7 +115,7 @@ typedef struct {
     int udp_fd;
     int publisher;                     /* conn index, or -1 */
     int rx;                            /* a remote receiver's stream: published only on its own port */
-    char town[TOWN_LEN], locator[8];   /* a remote receiver's, for the receivers' list */
+    char town[TOWN_LEN], locator[8], tuner[16];   /* a remote receiver's, for the receivers' list */
     time_t last_data;
     uint64_t bytes_in;
 } Path;
@@ -311,7 +312,7 @@ static int load_config(int first)
         return -1;
     }
     struct { char name[NAME_LEN]; int max, udp, rx; } want[MAX_PATHS];
-    struct { char name[NAME_LEN], town[TOWN_LEN], locator[8]; } place[MAX_RX];
+    struct { char name[NAME_LEN], town[TOWN_LEN], locator[8], tuner[16]; } place[MAX_RX];
     int n_place = 0;
     RxWant want_rx[MAX_RX];
     int n_want = 0, n_want_rx = 0;
@@ -408,6 +409,8 @@ static int load_config(int first)
                     memcpy(place[n_place].town, tok[i + 1], strlen(tok[i + 1]) + 1);
                 else if (!strcmp(tok[i], "locator") && strlen(tok[i + 1]) < sizeof place[0].locator)
                     memcpy(place[n_place].locator, tok[i + 1], strlen(tok[i + 1]) + 1);
+                else if (!strcmp(tok[i], "tuner") && strlen(tok[i + 1]) < sizeof place[0].tuner)
+                    memcpy(place[n_place].tuner, tok[i + 1], strlen(tok[i + 1]) + 1);
             }
             n_place++;
         }
@@ -452,11 +455,12 @@ static int load_config(int first)
         if (want[w].rx && !paths[p].rx && paths[p].publisher >= 0)
             close_conn(paths[p].publisher, "stream now taken from a receiver's own port");
         paths[p].rx = want[w].rx;
-        paths[p].town[0] = paths[p].locator[0] = 0;
+        paths[p].town[0] = paths[p].locator[0] = paths[p].tuner[0] = 0;
         for (int i = 0; i < n_place; i++)
             if (!strcmp(place[i].name, paths[p].name)) {
                 memcpy(paths[p].town, place[i].town, TOWN_LEN);
                 memcpy(paths[p].locator, place[i].locator, sizeof paths[p].locator);
+                memcpy(paths[p].tuner, place[i].tuner, sizeof paths[p].tuner);
             }
         if (paths[p].udp_port != want[w].udp) {
             if (paths[p].udp_fd >= 0) {
@@ -703,6 +707,18 @@ static int rx_live(const Path *p, const char *rx, time_t now)
     return strcasecmp(word, "search") && strcasecmp(word, "lost") && strcasecmp(word, "header");
 }
 
+/* Its tuner: as its heartbeat says ("TUN knucker"), or what Lynx-Edge has
+ * noted, as one that is off, or a hub just restarted, hasn't said. */
+static void rx_tuner(const Path *p, char out[16])
+{
+    int r = find_rx(p->name);
+    out[0] = 0;
+    if (r >= 0)
+        sscanf(rxs[r].tun_line, "TUN %15[a-z]", out);
+    if (!out[0])
+        memcpy(out, p->tuner, sizeof p->tuner);
+}
+
 static void send_list(SRTSOCKET s)
 {
     char out[PAYLOAD];
@@ -716,9 +732,11 @@ static void send_list(SRTSOCKET s)
         if (!paths[p].used || !paths[p].rx)
             continue;
         const char *rx = rx_now(&paths[p], now);
-        len = snprintf(out, sizeof out, "{\"name\":\"%s\",\"town\":\"%s\",\"locator\":\"%s\",\"live\":%s,\"rx\":\"%s\"}",
+        char tuner[16];
+        rx_tuner(&paths[p], tuner);
+        len = snprintf(out, sizeof out, "{\"name\":\"%s\",\"town\":\"%s\",\"locator\":\"%s\",\"live\":%s,\"rx\":\"%s\",\"tuner\":\"%s\"}",
                        paths[p].name, paths[p].town, paths[p].locator,
-                       rx_live(&paths[p], rx, now) ? "true" : "false", rx);
+                       rx_live(&paths[p], rx, now) ? "true" : "false", rx, tuner);
         srt_sendmsg2(s, out, len, NULL);
     }
 }
