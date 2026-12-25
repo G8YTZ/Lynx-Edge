@@ -45,7 +45,7 @@ import uvicorn
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 
-VERSION = "0.37.1"
+VERSION = "0.38.0"
 BASE = Path(__file__).resolve().parent
 CONFIG_PATH = BASE / "lynx_edge_config.json"
 EXAMPLE_PATH = BASE / "lynx_edge_config.example.json"
@@ -1904,6 +1904,7 @@ def wifi_for_owner(rx: dict) -> dict:
            else "The receiver isn’t connected, so its Wi-Fi can’t be changed just now.")
     doing = _wifi_doing(m, v)
     mine, nets = {w.get("ssid"): w for w in m.get("wifi") or []}, []
+    pref = m["wifi_pref"] if isinstance(m.get("wifi_pref"), str) else (seen or {}).get("pref")
     new = {n for n in _wifi_nets(m, seen) if _wifi_untried(name, m, v, n)}
     for n in _wifi_nets(m, seen):
         w, has = mine.get(n) or {}, bool(seen) and n in seen["have"]
@@ -1928,27 +1929,13 @@ def wifi_for_owner(rx: dict) -> dict:
             nohub = (seen.get("tests") or {}).get(n) == "nohub" or (tried.get("ssid") == n and tried.get("result") in ("back", "nohub"))
             state = "out of range" if dbm is None else "no hub" if nohub else "available" if auth == "ok" else "not tested"
         nets.append({"ssid": n, "state": state, "dbm": dbm, "open": bool(w.get("open")),
-                     "on_it": has, "test": "" if n in new else ((seen or {}).get("tests") or {}).get(n, ""),
+                     "on_it": has, "pref": n == pref,
+                     "may_pref": has and n not in new and (auth == "ok" or seen.get("now") == n), "test": "" if n in new else ((seen or {}).get("tests") or {}).get(n, ""),
                      "keep": bool(v) and has and _wifi_only(name, v, n)})
     last = dict((seen or {}).get("last") or {})
     last.pop("detail", None)
-    return {"nets": nets, "room": len(nets) < OWNER_NETWORKS, "most": OWNER_NETWORKS, "why": why, "busy": bool(doing),
+    return {"nets": nets, "room": len(nets) < OWNER_NETWORKS, "most": OWNER_NETWORKS, "why": why, "busy": bool(doing), "pref": pref or "",
             "last": last if last.get("ago", 1e9) < 3600 and last.get("ssid") not in new else None}
-
-
-def prefer_new_home(rx: dict) -> bool:
-    """A network that its owner moved it to, once it has reached the hub from
-    there, is the one it joins first at start-up. True if that is news."""
-    m, v = rx.get("manage") or {}, _wifi_live(rx.get("name"))
-    u, last = m.get("wifi_use") or {}, (v or {}).get("last") or {}
-    if not u.get("prefer") or not v or v["now"] != u["ssid"] or (last.get("what"), last.get("ssid"), last.get("result")) != ("use", u["ssid"], "hub"):
-        return False
-    old = _wifi_was(m)
-    u.pop("prefer")
-    if m.get("wifi_pref") != u["ssid"]:
-        m["wifi_pref"], m["v"] = u["ssid"], max(int(time.time()), int(m.get("v", 0) or 0) + 1)
-        m["owner_wifi"] = (list(m.get("owner_wifi") or []) + [{"v": m["v"], **old}])[-20:]
-    return True
 
 
 def _wifi_was(m: dict) -> dict:
@@ -1990,7 +1977,7 @@ def owner_wifi(name: str, do: str, ssid, psk, by: str, is_open=False) -> dict:
     """One change to one receiver's Wi-Fi, for its owner. A password goes to
     memory, as one typed on this page does, until the receiver has it."""
     by, psk = str(by or "").strip().upper(), "" if psk is None else psk
-    if not isinstance(ssid, str) or not isinstance(psk, str) or do not in ("save", "remove", "use", "test"):
+    if not isinstance(ssid, str) or not isinstance(psk, str) or do not in ("save", "remove", "use", "test", "prefer", "unprefer"):
         raise ValueError("The hub didn’t understand that.")
     with lock:
         rx = next((r for r in (cfg.get("hub") or {}).get("receivers", []) if r.get("name") == name), None)
@@ -2030,6 +2017,8 @@ def owner_wifi(name: str, do: str, ssid, psk, by: str, is_open=False) -> dict:
                 raise ValueError("It’s on that network now.")
             if (name, ssid) in _psk_mem:
                 raise ValueError("The new password is still on its way: give it half a minute.")
+        elif do == "prefer" and not next(n for n in now["nets"] if n["ssid"] == ssid)["may_pref"]:
+            raise ValueError("Test it first: a network is preferred once its password has worked.")
         if do in ("use", "test", "remove") and now["busy"]:
             raise ValueError("It’s still busy with the last thing you asked: wait for that to finish.")
         if time.monotonic() - _wifi_at.get(name, -1e9) < WIFI_EVERY:
@@ -2051,8 +2040,10 @@ def owner_wifi(name: str, do: str, ssid, psk, by: str, is_open=False) -> dict:
                 off.append(ssid)
             if m.get("wifi_pref") == ssid:
                 m["wifi_pref"] = ""
+        elif do in ("prefer", "unprefer"):
+            m["wifi_pref"] = ssid if do == "prefer" else "" if now["pref"] == ssid else now["pref"]
         else:
-            m["wifi_" + do] = {"ssid": ssid, "at": at, **({"prefer": True} if do == "use" else {})}
+            m["wifi_" + do] = {"ssid": ssid, "at": at}
         if do == "save" and not m.get("wifi_pref") and v["now"]:
             m["wifi_pref"] = v["now"]       # or the new one would be joined first at the next start
         if nets is not None:
@@ -2075,7 +2066,7 @@ def owner_wifi(name: str, do: str, ssid, psk, by: str, is_open=False) -> dict:
             _psk_mem[(name, ssid)] = {"psk": psk, "v": ver, "until": time.time() + WIFI_PSK_TTL}
         _wifi_at[name] = time.monotonic()
     said = {"save": "set the Wi-Fi network", "remove": "asked to remove the Wi-Fi network", "use": "asked it to use the Wi-Fi network",
-            "test": "asked it to test the Wi-Fi network"}[do]
+            "test": "asked it to test the Wi-Fi network", "prefer": "made its preferred Wi-Fi network", "unprefer": "asked it not to prefer the Wi-Fi network"}[do]
     hub.add_log(f"receiver {name}: {by} {said} {ssid!r}")
     return {"v": ver}
 
@@ -2208,9 +2199,6 @@ def manage_receivers(snap: dict) -> None:
             # It has had two rounds and still hasn't filed it: send it again.
             with lock:
                 m["v"] = max(int(time.time()), int(m.get("v", 0) or 0) + 1)
-                save_config(cfg)
-        with lock:
-            if prefer_new_home(rx):
                 save_config(cfg)
         if heard and m.get("freq_khz") and have is not None and have < int(m.get("v", 0) or 0) \
                 and now - _rx_sent.get(name, 0) >= 5:
