@@ -15,17 +15,17 @@ h1{font-size:1.4rem;margin:0}
 #state{color:var(--dim)}#state.bad{color:var(--bad)}
 article{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:.5rem 0}
 .site{color:var(--dim)}
-.badge{flex:none;width:6.6rem;border-radius:99px;padding:.15rem 0;font-size:.8rem;font-weight:700;color:#141418;background:var(--wait);white-space:nowrap;text-align:center}
+.badge{flex:none;width:7rem;border-radius:99px;padding:.15rem 0;font-size:.8rem;font-weight:700;color:#141418;background:var(--wait);white-space:nowrap;text-align:center}
 .badge.ok{background:var(--ok)}.badge.bad{background:var(--bad)}.badge.tuner{background:var(--tuner);color:var(--ink)}
 /* One line for each receiver, in the same columns, to read down as well as across. */
 h2{margin:0;font:inherit}
-.line{display:grid;grid-template-columns:.8rem minmax(0,1fr) auto 6.6rem;align-items:center;gap:0 .7rem;width:100%;padding:.7rem 1rem;border:0;font-weight:400;text-align:left;font-variant-numeric:tabular-nums}
+.line{display:grid;grid-template-columns:.8rem minmax(0,1fr) auto 7rem;align-items:center;gap:0 .7rem;width:100%;padding:.7rem 1rem;border:0;font-weight:400;text-align:left;font-variant-numeric:tabular-nums}
 .line::before{content:"";border:.38rem solid transparent;border-left:.55rem solid var(--dim);border-right:0;transition:transform .12s}
 .line[aria-expanded=true]::before{transform:rotate(90deg)}
 .line b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .line .wide-only{display:none}
 @media(min-width:46rem){
- .line{grid-template-columns:.8rem minmax(8rem,11rem) minmax(0,1fr) 7rem 7rem 6.3rem 6.6rem}
+ .line{grid-template-columns:.8rem minmax(8rem,11rem) minmax(0,1fr) 7rem 7rem 6.3rem 7rem}
  .narrow-only{display:none}
  .line .unit{display:inline}
  .line .wide-only:not(.unit){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -323,10 +323,13 @@ function netForm(c, ssid) {
   const w = c.wifi, f = el("form", "tune"), id = "w" + Math.random().toString(36).slice(2);
   if (w.busy) return;
   w.busy = true; w.said.textContent = "";
-  const field = (label, type, value) => {
+  // Plain boxes, the password's too: given a password box, Safari puts its own
+  // key button in it and may fill it in (Justin, 24 Dec 2026). And a Wi-Fi
+  // password that can be read as it is typed is typed right.
+  const field = (label, n, value) => {
     const b = el("div"), l = el("label", "", label), i = el("input");
-    i.id = id + type; l.htmlFor = i.id; i.type = type; i.value = value; i.maxLength = 63; i.autocomplete = type === "password" ? "new-password" : "off"; i.spellcheck = false;
-    i.setAttribute("autocapitalize", "none"); i.setAttribute("autocorrect", "off");
+    i.id = id + n; l.htmlFor = i.id; i.type = "text"; i.value = value; i.maxLength = 63; i.autocomplete = "off"; i.spellcheck = false;
+    for (const [k, v] of [["autocapitalize", "none"], ["autocorrect", "off"], ["data-1p-ignore", ""], ["data-lpignore", "true"], ["data-bwignore", "true"]]) i.setAttribute(k, v);
     b.append(l, i); f.append(b);
     return i;
   };
@@ -336,9 +339,8 @@ function netForm(c, ssid) {
     l.append(i, label); f.append(l);
     return i;
   };
-  const name = field("Network name", "text", ssid), psk = field("Password", "password", "");
+  const name = field("Network name", "a", ssid), psk = field("Its password", "b", "");
   name.readOnly = !!ssid;
-  tick("Show the password", on => { psk.type = on ? "text" : "password"; });
   const open = tick("It has no password", on => { psk.disabled = on; if (on) psk.value = ""; });
   const wrong = w.wrong = el("p", "wrong wide"), go = el("div", "go wide");
   wrong.setAttribute("role", "alert");
