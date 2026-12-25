@@ -30,13 +30,25 @@ A member enters their Enigma code once. The browser makes a private key that can
 
 Safari can forget a site that hasn't been opened for a week: the member enters the code again.
 
+## Admins
+
+An admin signs in with an admin code, issued on the hub's own page under Remote receivers (hub 0.39.0 or later) and nowhere else. They see every receiver and can:
+
+- approve or refuse a receiver that asks to join, after checking its six digits
+- issue, replace and cancel members' Enigma codes
+- retune any receiver, or ask it to update its software. Its Wi-Fi stays its owner's.
+
+One code for each admin, never shared. Cancelling it on the hub's page puts that admin's browsers out at once. The callsign given to `install.sh` only sees everything; it needs an admin code to change anything.
+
+**Turn on notifications** sends that browser a message when a receiver wants approval. On an iPhone or iPad, first press Share, then Add to Home Screen, and sign in again from there. They are standard web push, sent from here straight to the browser maker's own service (Apple, Google, Mozilla or Microsoft) and encrypted for that browser, so this machine must be able to make HTTPS connections out. `push-key.pem` and `push.json` hold what they need. If the page moves to another address, everyone turns them on again.
+
 ## Retuning
 
-**Change** on a receiver sets its frequency and symbol rate (a Knucker: bandwidth). Members can change only their own; the admin sees everybody's but also changes only their own here, and any on the hub's own page. The hub signs the change and sends it until the receiver confirms, or keeps it for a receiver that is off. It needs a hub from version 0.36.0; with an older one the page only shows.
+**Change** on a receiver sets its frequency and symbol rate (a Knucker: bandwidth). Members can change only their own; an admin any. The hub signs the change and sends it until the receiver confirms, or keeps it for a receiver that is off. It needs a hub from version 0.36.0; with an older one the page only shows.
 
 ## Wi-Fi
 
-Open a receiver with its triangle. Under **Wi-Fi** are the networks it knows, up to three, with how each is doing. Its owner can add one, change its password, test it, move the receiver to it or remove it. The receiver has to be connected. At start-up it prefers the network it was last moved to successfully.
+Open a receiver with its triangle. Under **Wi-Fi** are the networks it knows, up to three, with how each is doing. Its owner can add one, change its password, test it, move the receiver to it or remove it. The receiver has to be connected. At start-up it joins the one ticked as preferred first.
 
 - A test, or a move to a network that can't reach the hub, ends with the receiver back where it was, by itself, within about 3 minutes.
 - A network can't be removed, nor the password of the one in use changed, unless another has reached the hub for an hour without a break. The hub and the receiver both check.

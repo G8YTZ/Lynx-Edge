@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>Lynx Control</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<meta name="theme-color" content="#1b1b20">
 <style>
 :root{--bg:#1b1b20;--card:#24242b;--ink:#f1f1f4;--dim:#a3a3ae;--line:#383842;--ok:#5fc465;--wait:#eaa23b;--bad:#f0685e;--tuner:#3c4a63}
 *{box-sizing:border-box}
@@ -30,6 +34,7 @@ h2{margin:0;font:inherit}
  .line .unit{display:inline}
  .line .wide-only:not(.unit){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 }
+@media(max-width:30rem){.badge{width:6.8rem;font-size:.63rem}.line{grid-template-columns:.8rem minmax(0,1fr) auto 6.8rem;gap:0 .5rem;padding:.7rem .7rem}}
 @media(prefers-reduced-motion:reduce){.line::before{transition:none}}
 .more{padding:0 1rem .8rem}
 .more>p{margin:0 0 .6rem}
@@ -60,6 +65,16 @@ details{margin-top:1.5rem}summary{cursor:pointer;color:var(--dim)}
 .tick{display:flex;align-items:center;gap:.5rem;font-weight:400}.tick input{width:auto;margin:.3rem 0}
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem 1rem;padding:.6rem 0;border-bottom:1px solid var(--line)}
 .row button{margin-left:auto;padding:.3rem .8rem;font-size:.9rem}
+.ask{border-color:var(--wait);padding:.8rem 1rem}
+.ask h2{font-weight:700}.ask p{margin:.2rem 0}.ask .tune{border:0;margin:0;padding:.3rem 0 0}
+.six{font:700 1.3rem ui-monospace,Menlo,Consolas,monospace;letter-spacing:.12em}
+select{width:100%;margin:.3rem 0;padding:.6rem .7rem;font:inherit;color:var(--ink);background:var(--bg);border:1px solid #6b6b78;border-radius:8px}
+.tell{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 1rem;margin:.5rem 0}
+.tell button,.codes button,.set button{padding:.3rem .8rem;font-size:.9rem}
+.codes{padding-top:.5rem}.codes .row button{margin-left:0}.codes .row .site{margin-right:auto}.two{display:flex;gap:.4rem}
+.issue{display:flex;flex-wrap:wrap;align-items:end;gap:.6rem;border:0;padding:.7rem 0;background:none}.issue input{width:11rem;margin:.3rem 0 0}.issue button{padding:.6rem 1rem}
+.newcode{background:var(--card);border:1px solid var(--ok);border-radius:10px;padding:.8rem 1rem;margin:.5rem 0}.newcode p{margin:.2rem 0 .5rem}
+.newcode code{display:block;font-size:1.05rem;letter-spacing:.06em;overflow-wrap:anywhere;margin:.3rem 0 .6rem;user-select:all}
 [hidden]{display:none!important}
 </style>
 </head>
@@ -71,10 +86,16 @@ details{margin-top:1.5rem}summary{cursor:pointer;color:var(--dim)}
 <input id="code" name="code" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="80" placeholder="7 groups of 5 letters" aria-describedby="wrong">
 <p class="wrong" id="wrong" role="alert"></p>
 <button class="main">Sign in</button>
-<p class="note">The one you joined your receiver to the hub with. This browser then remembers you. An iPhone, iPad or Mac may forget if you don’t come back for a week or so: just enter it again.</p>
+<p class="note">The one you joined your receiver to the hub with, or your admin code if you have one. This browser then remembers you. An iPhone, iPad or Mac may forget if you don’t come back for a week or so: just enter it again.</p>
 </form>
 <div id="in" hidden>
+<div id="asking"></div>
+<div class="tell" id="tell" hidden><span id="tellNow" class="site"></span><button type="button" id="tellGo"></button><span id="tellSaid" role="status"></span></div>
 <div id="list"></div>
+<details id="codesBox" hidden><summary id="codesCount">Members’ Enigma codes</summary><div class="codes">
+<div id="newCode"></div>
+<form class="issue" id="issue"><div><label for="issueCall">Member’s callsign</label><input id="issueCall" maxlength="14" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></div><button class="main">Issue code</button></form>
+<p id="codeSaid" role="status"></p><div id="codes"></div></div></details>
 <details><summary id="count">Signed-in browsers</summary><div id="browsers"></div></details>
 <p class="note" id="note"></p>
 </div>
@@ -115,6 +136,7 @@ const cards = new Map();                         // name -> its card, kept, so t
 function show(d) {
   $("sign").hidden = true; $("in").hidden = false;
   showBrowsers(d);
+  if (!d.error) showAdmin(d);
   if (d.error) return say(d.error, true);
   const names = d.receivers.map(r => r.name);
   if (names.join("\n") !== [...cards.keys()].join("\n") || !names.length) {
@@ -124,11 +146,12 @@ function show(d) {
     $("list").replaceChildren(...[...cards.values()].map(c => c.card));
     if (!names.length) $("list").append(el("p", "", d.admin ? "The hub has no remote receivers." : `The hub has no receivers in ${d.call}’s name yet.`));
   }
-  for (const r of d.receivers) draw(cards.get(r.name), r, d.admin);
+  for (const r of d.receivers) { const c = cards.get(r.name); draw(c, r, d.admin); c.upd.hidden = !d.powers || !!c.form; }
   if (names.length === 1 && !shown) expand(cards.get(names[0]), true);      // somebody's only one: open to begin with
   shown = true;
-  $("note").textContent = !d.receivers.some(r => r.owner === d.call) ? "" : d.receivers.some(r => r.set)
-    ? "You can change your own receivers here." + (d.admin ? " Other members’ are only shown." : "")
+  $("note").textContent = !d.powers && !d.receivers.some(r => r.owner === d.call) ? "" : d.receivers.some(r => r.set)
+    ? d.powers ? "You’re signed in as an admin: you can retune any receiver. Its Wi-Fi is its owner’s alone."
+      : "You can change your own receivers here." + (d.admin ? " Other members’ are only shown." : "")
     : "For now this page only shows your receivers.";
   say(`${d.call}: live, updated ` + new Date().toLocaleTimeString("en-GB"));
 }
@@ -149,7 +172,10 @@ function newCard(name) {
   c.said.setAttribute("role", "status");
   c.open.setAttribute("aria-label", `Change ${name}’s tuning`);
   c.open.onclick = () => openForm(c);
-  c.set.append(c.now, c.open, c.said);
+  c.upd = el("button", "", "Update software"); c.upd.type = "button"; c.upd.hidden = true;
+  c.upd.onclick = () => inline(c.set, `Update ${name}’s software? The picture drops once, for a minute or so.`, "Update it", () => {
+    if (!send({update: {name}})) tell(c, "Not connected to the hub just now: try again in a moment.", "wrong"); });
+  c.set.append(c.now, c.open, c.upd, c.said);
   c.more.append(c.about, c.fault, c.set);
   c.card.append(h, c.more);
   expand(c, false);
@@ -382,6 +408,145 @@ function wifiSaid(t) {
   fade(w.said, w.said.textContent);
 }
 
+// ---- For an admin: receivers that want approving, members' codes, notifications.
+function inline(box, text, yes, go) {            // asks in the place itself, then puts back what was there
+  if (box.asking) return;
+  const had = [...box.children].map(e => [e, e.hidden]), back = () => { q.remove(); box.asking = false; for (const [e, h] of had) e.hidden = h; };
+  const q = el("div", "acts"), b = button(yes, () => { back(); go(); }, "main");
+  box.asking = true;
+  for (const [e] of had) e.hidden = true;
+  q.style.cssText = "display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;width:100%";
+  const p = el("p", "", text); p.style.cssText = "width:100%;margin:.2rem 0";
+  q.append(p, b, button("Cancel", back));
+  box.append(q); b.focus();
+}
+const asking = new Map();                        // request -> its card, kept, so that a half-typed form isn't redrawn
+const OFF = "Not connected to the hub just now: try again in a moment.";
+function askCard(j) {
+  const k = {card: el("article", "ask"), age: el("p", "site"), wrong: el("p", "wrong"), go: null}, id = "a" + j.id, kn = j.tuner === "knucker";
+  k.card.append(el("h2", "", `${j.was || (j.owner || "A member") + "’s receiver"} wants approval`),
+    el("p", "", [TUNERS[j.tuner], j.town, j.locator].filter(Boolean).join(" · ") || j.host), k.age);
+  if (j.was) k.card.append(el("p", "note", `This is ${j.was}, which was deleted. It proved itself with its old key, and Approve brings it back.`));
+  else { const p = el("p", ""); p.append("Its code is ", el("span", "six", j.code)); k.card.append(p, el("p", "note", "The receiver’s set-up page or display shows the same six digits. If they differ, refuse it.")); }
+  const f = el("form", "tune"), field = (label, n, value, mode) => {
+    const b = el("div"), l = el("label", "", label), i = el("input");
+    i.id = id + n; l.htmlFor = i.id; i.value = value; i.inputMode = mode; i.maxLength = 12; i.autocomplete = "off";
+    b.append(l, i); f.append(b); return i; };
+  const mhz = field("Frequency, MHz", "f", j.freq_khz ? (j.freq_khz / 1000).toFixed(3) : "", "decimal"), sr = field(kn ? "Bandwidth, kHz" : "Symbol rate, kS/s", "s", j.sr || "", "numeric");
+  let pick = null;
+  if (j.choices.length) {
+    const b = el("div", "wide"), l = el("label", "", "A new receiver, or in place of one?");
+    pick = el("select"); pick.id = id + "r"; l.htmlFor = pick.id;
+    const o = (v, t) => { const e = el("option", "", t); e.value = v; pick.append(e); };
+    o("", `New: ${j.name}`);
+    for (const n of j.choices) o(n, `In place of ${n}, which is cut off`);
+    b.append(l, pick); f.append(b);
+  }
+  k.go = el("button", "main", "Approve");
+  const go = el("div", "go wide"), no = button("Refuse", () => inline(go, "Refuse this receiver?", "Refuse it", () => { if (!send({join: {id: j.id, do: "refuse"}})) k.wrong.textContent = OFF; }));
+  k.wrong.classList.add("wide"); k.wrong.setAttribute("role", "alert");
+  go.append(k.go, no); f.append(k.wrong, go);
+  f.onsubmit = e => {
+    e.preventDefault();
+    const m = mhz.value.trim().replace(",", "."), s = sr.value.trim(), khz = Math.round(m * 1000), [lo, hi] = kn ? [125, 8000] : [25, 27500];
+    k.wrong.textContent = !/^\d+(\.\d{1,3})?$/.test(m) || khz < 50000 || khz > 2500000 ? "Give it a frequency in MHz, such as 437.000."
+      : !/^\d+$/.test(s) || +s < lo || +s > hi ? `The ${kn ? "bandwidth" : "symbol rate"} is a whole number from ${lo} to ${hi}.` : "";
+    if (k.wrong.textContent) return;
+    if (!send({join: {id: j.id, do: "approve", freq_khz: khz, sr: +s, replaces: pick ? pick.value : ""}})) return k.wrong.textContent = OFF;
+    k.go.disabled = true;
+  };
+  k.card.append(f);
+  return k;
+}
+let codesDrawn = "", news = null;
+const ago = s => s < 90 ? "just now" : s < 5400 ? `${Math.round(s / 60)} minutes ago` : `${Math.round(s / 3600)} hours ago`;
+function showAdmin(d) {
+  const on = !!d.powers, js = on ? d.waiting : [];
+  $("codesBox").hidden = !on;
+  for (const [id, k] of asking) if (!js.some(j => j.id === id)) { k.card.remove(); asking.delete(id); }
+  for (const j of js) {
+    if (!asking.has(j.id)) { const k = askCard(j); asking.set(j.id, k); $("asking").append(k.card); }
+    put(asking.get(j.id).age, `Asked ${ago(j.waiting_s)}.` + (j.heard_s > 60 ? " It has gone quiet: is it switched off?" : ""));
+  }
+  document.title = js.length ? `(${js.length}) Lynx Control` : "Lynx Control";
+  if (navigator.setAppBadge) (js.length ? navigator.setAppBadge(js.length) : navigator.clearAppBadge()).catch(() => {});
+  notices(d);
+  if (!on) return;
+  const now = JSON.stringify([d.members, d.receivers.map(r => r.owner)]);
+  if (now === codesDrawn || [...$("codes").children].some(e => e.asking)) return;
+  codesDrawn = now;
+  $("codesCount").textContent = `Members’ Enigma codes (${d.members.length})`;
+  $("codes").replaceChildren(...[...d.members].sort((a, b) => a.call < b.call ? -1 : 1).map(m => {
+    const row = el("div", "row"), n = d.receivers.filter(r => r.owner === m.call).length;
+    const acts = el("span", "two");
+    row.append(el("b", "", m.call), el("span", "site", [m.at && "issued " + new Date(m.at * 1000).toLocaleDateString("en-GB", {day: "numeric", month: "short", year: "numeric"}),
+        n ? `${n} receiver${n > 1 ? "s" : ""}` : "no receiver yet"].filter(Boolean).join(", ")), acts);
+    acts.append(button("New code", () => inline(row, `Give ${m.call} a new code? The old one stops working and their browsers are signed out. Their receivers aren’t affected.`, "Issue it", () => code("issue", m.call))),
+      button("Cancel", () => inline(row, `Cancel ${m.call}’s code? They can’t sign in or add a receiver. Their receivers carry on.`, "Cancel the code", () => code("cancel", m.call))));
+    return row;
+  }));
+}
+function code(what, call) {
+  const ok = send({code: {do: what, call}});
+  $("codeSaid").className = ok ? "note" : "wrong"; $("codeSaid").textContent = ok ? "Asking the hub…" : OFF;
+}
+$("issue").onsubmit = e => {
+  e.preventDefault();
+  const call = $("issueCall").value.trim().toUpperCase();
+  if (!/^[A-Z0-9]{1,4}[0-9][A-Z0-9/]{0,8}$/.test(call)) { $("codeSaid").className = "wrong"; $("codeSaid").textContent = "Type the member’s callsign, such as G4XYZ."; return; }
+  if ([...$("codes").querySelectorAll("b")].some(b => b.textContent === call)) { $("codeSaid").className = "wrong"; $("codeSaid").textContent = `${call} already has a code: press New code beside it to replace it.`; return; }
+  code("issue", call);
+};
+function adminSaid(t) {
+  if (t.what === "join") {
+    const k = asking.get(t.id);
+    if (t.ok) { say(t.text); const p = el("p", "ok-text", t.text); $("asking").prepend(p); setTimeout(() => p.remove(), 60000); }
+    else if (k) { k.wrong.textContent = t.text; k.go.disabled = false; }
+  } else if (t.what === "code") {
+    $("codeSaid").className = t.ok ? "note" : "wrong"; $("codeSaid").textContent = t.ok ? t.code ? "" : `${t.id}’s code is cancelled.` : t.text;
+    if (t.ok) fade($("codeSaid"), $("codeSaid").textContent);
+    if (t.ok && $("newCode").firstChild && $("newCode").firstChild.call === t.id) $("newCode").replaceChildren();
+    if (!t.code) return;
+    const box = el("div", "newcode"), c = el("code", "", t.code), copy = button("Copy", async () => { try { await navigator.clipboard.writeText(t.code); copy.textContent = "Copied"; } catch (_) { getSelection().selectAllChildren(c); } });
+    box.append(el("b", "", `${t.id}’s Enigma code`), c, el("p", "note", "Send it to them yourself. It isn’t shown here again."), copy, " ", button("Close", () => box.remove()));
+    box.call = t.id;
+    $("newCode").replaceChildren(box); $("issueCall").value = "";
+  } else if (t.what === "update") { const c = cards.get(t.id); if (c) tell(c, t.text, t.ok ? "site" : "wrong"); }
+  else if (t.what === "push") { told(t.ok ? t.do === "off" ? "" : "Sent: it should appear in a moment." : t.text, !t.ok); $("tellGo").disabled = false; }
+}
+
+const appleTouch = /iPhone|iPad/.test(navigator.userAgent) || /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+function told(text, bad) { $("tellSaid").className = bad ? "wrong" : "ok-text"; $("tellSaid").textContent = text; fade($("tellSaid"), text); }
+function notices(d) {
+  news = d.push;
+  $("tell").hidden = !d.powers;
+  if (!d.powers) return;
+  const can = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  $("tellGo").hidden = !can;
+  put($("tellNow"), !can ? appleTouch ? "To have notifications here: press Share, then Add to Home Screen. Open Lynx Control from there and sign in with your admin code." : "This browser can’t show notifications."
+    : d.push.on ? "This device is told when a receiver wants approval." : "Be told on this device when a receiver wants approval?");
+  put($("tellGo"), d.push.on ? "Turn off" : "Turn on notifications");
+}
+const plain = t => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+$("tellGo").onclick = async () => {
+  const b = $("tellGo");
+  b.disabled = true;
+  try {
+    if (news.on) {
+      const r = await navigator.serviceWorker.getRegistration(), s = r && await r.pushManager.getSubscription();
+      if (s) await s.unsubscribe();
+      if (!send({push: {do: "off"}})) throw new Error(OFF);
+      return;
+    }
+    if (await Notification.requestPermission() !== "granted") throw new Error("Notifications are turned off for this page: allow them in this device’s settings, then try again.");
+    await navigator.serviceWorker.register("sw.js");
+    const r = await navigator.serviceWorker.ready, old = await r.pushManager.getSubscription();
+    if (old) await old.unsubscribe();           // it may have been made for a hub that has gone
+    const s = (await r.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: plain(news.key)})).toJSON();
+    if (!send({push: {do: "on", endpoint: s.endpoint, p256dh: s.keys.p256dh, auth: s.keys.auth, page: location.origin + location.pathname}})) throw new Error(OFF);
+  } catch (e) { told(e.message || String(e), true); b.disabled = false; }
+};
+
 let send = () => false, drawn = "";
 
 function showBrowsers(d) {
@@ -395,7 +560,7 @@ function showBrowsers(d) {
     go.type = "button";
     go.setAttribute("aria-label", `${go.textContent}: ${b.device}`);
     go.onclick = async () => { go.disabled = true; if (b.me) { leaving = true; await saved(null); } send({remove: b.id}); };
-    row.append(el("span", "", (d.admin ? b.call + ": " : "") + b.device + (b.me ? " (this one)" : "")),
+    row.append(el("span", "", (d.admin ? b.call + (b.admin ? " (admin)" : "") + ": " : "") + b.device + (b.me ? " (this one)" : "")),
       el("span", "site", `since ${day(b.first)}, last used ${day(b.last)}`), go);
     return row;
   }));
@@ -510,11 +675,15 @@ async function call(code, up) {
         } else if (m.sign_in) return m.sign_in;
         else if (m.tuned) tuned(m.tuned);
         else if (m.wifi_said) wifiSaid(m.wifi_said);
+        else if (m.admin_said) adminSaid(m.admin_said);
         else { await up(); show(m); }
       }
     }
   } finally {
     send = () => false;
+    for (const k of asking.values()) if (k.go.disabled) { k.go.disabled = false; k.wrong.textContent = "The line dropped: see whether it is approved before trying again."; }
+    if ($("codeSaid").textContent === "Asking the hub…") $("codeSaid").textContent = "The line dropped: see whether the list has changed before trying again.";
+    $("tellGo").disabled = false;
     for (const c of cards.values()) {           // no telling whether that one arrived
       if (c.form && c.go.disabled) { c.go.disabled = false; c.wrong.textContent = "The line dropped: check what it’s set to before sending again."; }
       const w = c.wifi;

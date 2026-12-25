@@ -2,10 +2,16 @@
 """Lynx Control: members sign in, see their own receivers and look after them.
 
 It can change a receiver's frequency and symbol rate or bandwidth, and its
-Wi-Fi networks, for its owner only. The admin sees everybody's but changes
-only their own here (the hub's own page changes any). A hub older than 0.36.0
-can't take a change from here, so then it only shows; tuning came with that
-and Wi-Fi with 0.37.0. Every rule about what may be changed is the hub's.
+Wi-Fi networks, for its owner only. Every rule about what may be changed is
+the hub's.
+
+An admin signs in with an admin code instead, issued only on the hub's own
+page (hub 0.39.0). They see everybody's receivers, approve or refuse new ones,
+issue and cancel members' codes, and retune or update any receiver; a member's
+Wi-Fi stays the member's. Their browsers can have a notification when a
+receiver wants approving: standard web push (RFC 8030, 8291, 8292), straight
+from here to the push service of the browser's own maker. It is encrypted for
+that browser alone, and only one still signed in with an admin code gets any.
 
     page in a browser <--WebTransport, one UDP port--> this <--loopback--> Lynx-Edge
 
@@ -67,7 +73,8 @@ from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.x509.oid import NameOID
 
 STEP = 12 * 86400           # each certificate's turn; it is good for half a day either side, for clocks that are out
@@ -79,6 +86,8 @@ SIGN_IN_S = 20
 MAX_BROWSERS = 10           # a member: the one unused longest makes room
 MAX_LINE = 2000
 EVERY = 2.0
+WATCH_S = 10                # looking for receivers to approve, with no page open
+PUSH_HOSTS = (".push.apple.com", "fcm.googleapis.com", ".push.services.mozilla.com", ".notify.windows.com")
 
 
 def say(text):
@@ -169,6 +178,108 @@ def receiver(s, owner):
             "sending": (r.get("manage") or {}).get("state") == "sending"}
 
 
+def waiting(j):
+    """What an admin's page is given about a receiver that wants approving. Not its address."""
+    return {"id": j["id"], "code": j.get("code", ""), "owner": j.get("owner") or j.get("former_owner") or "",
+            "was": j.get("former") or "", "town": j.get("name") or "", "locator": j.get("locator") or "",
+            "tuner": j.get("tuner") or "", "freq_khz": j.get("freq_khz"), "sr": j.get("sr"), "host": j.get("host") or "",
+            "waiting_s": j.get("waiting_s", 0), "heard_s": j.get("heard_s", 0), "name": j.get("auto_name") or j.get("former") or "",
+            "choices": j.get("replace_choices") or []}
+
+
+b64 = lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+unb64 = lambda t: base64.urlsafe_b64decode(str(t) + "=" * (-len(str(t)) % 4))
+point = lambda k: k.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a):
+        return None
+
+
+class Push:
+    """Web push to the admins' browsers that asked for it, one for each."""
+
+    def __init__(self, folder):
+        self.path, key = os.path.join(folder, "push.json"), os.path.join(folder, "push-key.pem")
+        if not os.path.exists(key):
+            write(key, ec.generate_private_key(ec.SECP256R1()).private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        with open(key, "rb") as f:
+            self.key = serialization.load_pem_private_key(f.read(), None)
+        self.public = b64(point(self.key.public_key()))
+        try:
+            with open(self.path) as f:
+                d = json.load(f)
+        except (FileNotFoundError, ValueError):
+            d = {}
+        self.to, self.told = d.get("to") or {}, d.get("told") or {}      # browser -> where; request -> when
+        self.open = urllib.request.build_opener(NoRedirect)
+
+    def save(self):
+        write(self.path, json.dumps({"to": self.to, "told": self.told}, indent=1).encode())
+
+    def add(self, browser, m):
+        """Keep where to send. Only to a browser maker's own push service, so that this can't be made to call anything else."""
+        u = urllib.parse.urlsplit(str(m.get("endpoint", "")))
+        host, page = u.hostname or "", urllib.parse.urlsplit(str(m.get("page", "")))
+        if u.scheme != "https" or u.port not in (None, 443) or u.username or not any(
+                host == h.lstrip(".") and h[0] != "." or h[0] == "." and host.endswith(h) for h in PUSH_HOSTS):
+            raise ValueError("That browser’s notifications go through a service this doesn’t know.")
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), unb64(m.get("p256dh")))
+        if len(unb64(m.get("auth"))) != 16 or page.scheme not in ("https", "http"):
+            raise ValueError("That browser’s answer made no sense.")
+        self.to[browser] = {"endpoint": u.geturl(), "p256dh": str(m["p256dh"]), "auth": str(m["auth"]),
+                            "page": f"{page.scheme}://{page.netloc}{page.path}"}
+        self.save()
+
+    def drop(self, browser):
+        if self.to.pop(browser, None):
+            self.save()
+
+    def sealed(self, s, data):
+        """RFC 8291: only that browser can open it, not the service that carries it."""
+        theirs, salt = unb64(s["p256dh"]), secrets.token_bytes(16)
+        k = ec.generate_private_key(ec.SECP256R1())
+        ours = point(k.public_key())
+        shared = k.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), theirs))
+        mac = lambda key, msg: hmac.new(key, msg, hashlib.sha256).digest()
+        ikm = mac(mac(unb64(s["auth"]), shared), b"WebPush: info\0" + theirs + ours + b"\x01")
+        prk = mac(salt, ikm)
+        cek, nonce = mac(prk, b"Content-Encoding: aes128gcm\0\x01")[:16], mac(prk, b"Content-Encoding: nonce\0\x01")[:12]
+        return salt + (4096).to_bytes(4, "big") + bytes([len(ours)]) + ours + AESGCM(cek).encrypt(nonce, data + b"\x02", None)
+
+    def signed(self, s):
+        """RFC 8292: says who is sending, so that nobody else can use that address."""
+        u = urllib.parse.urlsplit(s["endpoint"])
+        t = b64(b'{"typ":"JWT","alg":"ES256"}') + "." + b64(json.dumps(
+            {"aud": f"https://{u.netloc}", "exp": int(time.time()) + 43200, "sub": s["page"]}).encode())
+        r, v = decode_dss_signature(self.key.sign(t.encode(), ec.ECDSA(hashes.SHA256())))
+        return f"vapid t={t}.{b64(r.to_bytes(32, 'big') + v.to_bytes(32, 'big'))},k={self.public}"
+
+    def send(self, browser, title, body, tag):
+        """True if it went; the browser is forgotten if it no longer wants any."""
+        s = self.to.get(browser)
+        if not s:
+            return False
+        # The form that Safari shows by itself; sw.js reads the same one elsewhere.
+        data = json.dumps({"web_push": 8030, "notification": {"title": title, "body": body, "navigate": s["page"], "tag": tag}})
+        try:
+            q = urllib.request.Request(s["endpoint"], self.sealed(s, data.encode()), {
+                "TTL": "3600", "Urgency": "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream",
+                "Authorization": self.signed(s)})
+            with self.open.open(q, timeout=10):
+                return True
+        except urllib.error.HTTPError as e:
+            why = e.read(200).decode("utf-8", "replace")
+            say(f"a notification was refused: {e.code} {why!r}")
+            if e.code in (404, 410):
+                self.drop(browser)
+        except Exception as e:
+            say(f"a notification didn't go: {type(e).__name__}: {e}")
+        return False
+
+
 class Hub:
     """This machine's Lynx-Edge. Its status is asked for only while a page is
     open, once however many are. Its settings hold every key: only the members'
@@ -177,6 +288,7 @@ class Hub:
     def __init__(self, url):
         self.url = url
         self.receivers, self.error, self.codes, self.calls, self.owners = [], "", {}, {}, {}
+        self.waiting, self.members, self.admins = [], [], set()     # admins: their codes' fingerprints
         self.at = self.members_at = -1e9
         self.lock = asyncio.Lock()
 
@@ -186,8 +298,11 @@ class Hub:
 
     def read_members(self):
         h = self.get("config")
-        self.codes = {norm(e["code"]): str(e.get("call", "")).upper() for e in h.get("member_codes") or []
-                      if e.get("code") and e.get("call")}
+        read = lambda k: {norm(e["code"]): str(e.get("call", "")).upper() for e in h.get(k) or [] if e.get("code") and e.get("call")}
+        admins, members = read("admin_codes"), read("member_codes")
+        self.codes = {**members, **admins}
+        self.admins = {fp(c) for c in admins}
+        self.members = [{"call": str(e.get("call", "")).upper(), "at": e.get("at")} for e in h.get("member_codes") or [] if e.get("code")]
         self.owners = {r.get("name"): str(r.get("owner") or "").upper() for r in h.get("receivers") or []}
         self.calls = {fp(c): call for c, call in self.codes.items()}
 
@@ -196,21 +311,26 @@ class Hub:
             if members:
                 self.read_members()
                 self.members_at = time.monotonic()
-            self.receivers = [receiver(s, self.owners.get(s["name"], "")) for s in self.get("status").get("streams", [])
-                              if s.get("rx")]
+            h = self.get("status")
+            self.receivers = [receiver(s, self.owners.get(s["name"], "")) for s in h.get("streams", []) if s.get("rx")]
+            self.waiting = [waiting(j) for j in h.get("joins") or [] if j.get("state") == "waiting"]
             self.error = ""
         except Exception as e:
             say(f"Lynx-Edge at {self.url}: {type(e).__name__}: {e}")
-            self.receivers, self.error = [], "The hub's own program isn't answering."
+            self.receivers, self.waiting, self.error = [], [], "The hub's own program isn't answering."
         self.at = time.monotonic()
 
     def change(self, name, what, a):
         """Ask the hub to change a receiver; it checks the owner again. (done, what to say)"""
-        q = urllib.request.Request(f"{self.url}/api/hub/receiver/{urllib.parse.quote(name, safe='')}/{what}",
-                                   json.dumps(a).encode(), {"Content-Type": "application/json"})
+        ok, r = self.post(f"receiver/{urllib.parse.quote(name, safe='')}/{what}", a)
+        return ok, r if not ok else "" if r.get("changed", True) else "It’s set to that already."
+
+    def post(self, what, a):
+        """(True, the hub's answer) or (False, why not, in words)"""
+        q = urllib.request.Request(f"{self.url}/api/hub/{what}", json.dumps(a).encode(), {"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(q, timeout=5) as r:
-                return True, "" if json.load(r).get("changed", True) else "It’s set to that already."
+            with urllib.request.urlopen(q, timeout=15) as r:
+                return True, json.load(r)
         except urllib.error.HTTPError as e:
             try:
                 why = json.load(e).get("detail")
@@ -278,7 +398,7 @@ class Quic(QuicConnection):
 
 
 class Page(QuicConnectionProtocol):
-    hub = browsers = None
+    hub = browsers = push = None
     admin = ""
     waiting = 0
     open = 0
@@ -412,31 +532,87 @@ class Page(QuicConnectionProtocol):
         b = Page.browsers.all.get(self.me)
         return Page.hub.calls.get(b["code"]) if b else None
 
+    def powers(self):
+        """Whether this browser came in with an admin code that is still in use."""
+        b = Page.browsers.all.get(self.me)
+        return bool(b) and b["code"] in Page.hub.admins
+
     def view(self):
-        call = self.call()
-        everyone = bool(Page.admin) and call == Page.admin
+        call, powers = self.call(), self.powers()
+        everyone = powers or bool(Page.admin) and call == Page.admin
         mine = lambda c: everyone or c == call
-        return {"call": call, "admin": everyone, "error": Page.hub.error,
-                "receivers": [r if r["owner"] == call else {**r, "set": None, "wifi": None} for r in Page.hub.receivers if mine(r["owner"])],
+        return {"call": call, "admin": everyone, "powers": powers, "error": Page.hub.error,
+                **({"waiting": Page.hub.waiting, "members": Page.hub.members,
+                    "push": {"key": Page.push.public, "on": self.me in Page.push.to}} if powers else {}),
+                "receivers": [r if r["owner"] == call else {**r, "set": r["set"] if powers else None, "wifi": None}
+                              for r in Page.hub.receivers if mine(r["owner"])],
                 "browsers": [{"id": i, "call": Page.hub.calls[b["code"]], "device": b["device"], "first": b["first"],
-                              "last": b["last"], "me": i == self.me}
+                              "last": b["last"], "me": i == self.me, "admin": b["code"] in Page.hub.admins}
                              for i, b in sorted(Page.browsers.all.items(), key=lambda x: -x[1]["last"])
                              if b["code"] in Page.hub.calls and mine(Page.hub.calls[b["code"]])]}
 
     async def change(self, what, m):
-        """One change, "tune" or "wifi", if the receiver is this member's own."""
-        name, call = m.get("name"), self.call()
-        if not call or not any(r["name"] == name and r["owner"] == call and r["set" if what == "tune" else "wifi"]
+        """One change, "tune" or "wifi", if the receiver is this member's own; an admin may tune any."""
+        name, call, admin = m.get("name"), self.call(), what == "tune" and self.powers()
+        if not call or not any(r["name"] == name and (admin or r["owner"] == call) and r["set" if what == "tune" else "wifi"]
                                for r in Page.hub.receivers):
             return {"name": str(name)[:64], "ok": False, "text": "That isn’t a receiver you can change here."}
         a = {k: m.get(k) for k in (("freq_khz", "sr") if what == "tune" else ("do", "ssid", "psk", "open"))}
-        ok, text = await asyncio.to_thread(Page.hub.change, name, what, {**a, "by": call})
+        ok, text = await asyncio.to_thread(Page.hub.change, name, what, {**a, "by": call, **({"admin": True} if admin else {})})
         # Never the password, nor whether there was one.
         asked = (f"{str(a['freq_khz'])[:12]} kHz, {str(a['sr'])[:8]}" if what == "tune"
                  else f"Wi-Fi {str(a['do'])[:8]!r} {str(a['ssid'])[:32]!r}")
         say(f"{call} asked for {name}: {asked}: {'done' if ok else 'refused'}{' (' + text + ')' if text else ''}")
         Page.hub.at = -1e9              # so that the page has the new settings at once
         return {"name": name, "ok": ok, "text": text}
+
+    async def admin_job(self, m):
+        """Approve or refuse a receiver, issue or cancel a member's code, update a receiver, or notifications."""
+        what, a = next(((k, m[k]) for k in ("join", "code", "update", "push") if isinstance(m.get(k), dict)), (None, {}))
+        said = {"what": what, "id": str(a.get("id") or a.get("call") or a.get("name") or "")[:64], "do": str(a.get("do", ""))[:10]}
+        call = self.call()
+        if not call or not self.powers():
+            return {**said, "ok": False, "text": "That needs an admin code."}
+        whole = lambda x: x if isinstance(x, int) and not isinstance(x, bool) else None
+        do, ok, r = said["do"], False, "The hub wouldn’t take that."
+        if what == "join" and do in ("approve", "refuse"):
+            j = next((j for j in Page.hub.waiting if j["id"] == a.get("id")), None)
+            if not j:
+                r = "That request has gone: the receiver has stopped asking, or somebody else has dealt with it."
+            else:
+                b = {"by": call}
+                if do == "approve":
+                    b.update(freq_khz=whole(a.get("freq_khz")), sr=whole(a.get("sr")), replaces=str(a.get("replaces") or "")[:64])
+                ok, r = await asyncio.to_thread(Page.hub.post, f"join/{j['id']}/{do}", b)
+                said["text"] = f"{r.get('name')} is approved: it joins within a minute." if ok and do == "approve" else "Refused." if ok else r
+            say(f"{call}: {do} the receiver of {(j or {}).get('owner') or '?'}: {'done' if ok else r}")
+        elif what == "code" and do in ("issue", "cancel"):
+            ok, r = await asyncio.to_thread(Page.hub.post, "member_code", {"do": do, "call": str(a.get("call", ""))[:16], "by": call})
+            if ok and do == "issue":
+                said["code"] = r["code"]    # to this page, this once
+            say(f"{call}: {do} a code for {str(a.get('call', ''))[:16]!r}: {'done' if ok else r}")
+            Page.hub.members_at = -1e9
+        elif what == "update" and any(x["name"] == a.get("name") for x in Page.hub.receivers):
+            ok, r = await asyncio.to_thread(Page.hub.post, f"receiver/{urllib.parse.quote(a['name'], safe='')}/update?by={urllib.parse.quote(call)}", {})
+            said["text"] = "Asked it to update: it takes a few minutes, and the picture drops once." if ok else r
+            say(f"{call}: update {a['name']}: {'asked' if ok else r}")
+        elif what == "push" and do in ("on", "off", "test"):
+            try:
+                if do == "on":
+                    Page.push.add(self.me, a)
+                    say(f"{call} turned notifications on for a browser")
+                if do == "off":
+                    Page.push.drop(self.me)
+                    ok = True
+                else:
+                    ok = await asyncio.to_thread(Page.push.send, self.me, "Lynx Control",
+                                                 "Notifications work. You’ll get one when a receiver wants approval.", "test")
+                    r = "The push service wouldn’t take it: see this service’s log."
+            except (KeyError, TypeError, ValueError) as e:
+                r = str(e) if type(e) is ValueError and "browser" in str(e) else "That browser’s answer made no sense."
+        Page.hub.at = -1e9
+        said.setdefault("text", "" if ok else r)
+        return {**said, "ok": ok}
 
     async def feed(self):
         while True:
@@ -458,11 +634,47 @@ class Page(QuicConnectionProtocol):
             if isinstance(m.get("wifi"), dict):
                 self.send({"wifi_said": await self.change("wifi", m["wifi"])})
                 continue
+            if any(isinstance(m.get(k), dict) for k in ("join", "code", "update", "push")):
+                self.send({"admin_said": await self.admin_job(m)})
+                continue
             gone = m.get("remove")
             for b in v["browsers"]:         # its own member's only, or any for the admin
                 if b["id"] == gone:
                     say(f"{v['call']} removed a browser of {b['call']}'s: {b['device']}")
                     Page.browsers.drop(gone)
+
+
+async def watch():
+    """Tell the admins' browsers of each new receiver that wants approving, once."""
+    push, hub, names = Page.push, Page.hub, {"minitiouner": "MiniTiouner", "picotuner": "PicoTuner", "knucker": "Knucker"}
+    tries = {}
+    while True:
+        await asyncio.sleep(WATCH_S)
+        try:
+            for b in [b for b in push.to if b not in Page.browsers.all]:
+                push.drop(b)
+            if not push.to:
+                continue
+            await hub.fresh()
+            now = int(time.time())
+            for j in hub.waiting:
+                # The same receiver asking afresh (switched off and on) isn't news for half an hour.
+                keys = [j["id"], f"{j['owner'] or j['was']} {j['host']}"]
+                if any(now - push.told.get(k, 0) < 1800 for k in keys[1:]) or keys[0] in push.told:
+                    push.told.setdefault(keys[0], now)
+                    continue
+                to = [b for b in push.to if Page.browsers.all.get(b, {}).get("code") in hub.admins]
+                text = ", ".join(x for x in (names.get(j["tuner"]), f"{j['town']} {j['locator']}".strip()) if x)
+                went = [await asyncio.to_thread(push.send, b, f"{j['owner'] or j['was'] or 'A member'}’s receiver wants approval",
+                                                (text + ". " if text else "") + "Tap to see it.", "join-" + j["id"]) for b in to]
+                say(f"a receiver of {j['owner'] or j['was'] or '?'} wants approving: told {sum(went)} of {len(to)} browsers")
+                tries[j["id"]] = tries.get(j["id"], 0) + 1
+                if any(went) or not to or tries[j["id"]] >= 5:
+                    push.told.update(dict.fromkeys(keys, now))
+                    push.told = {k: t for k, t in push.told.items() if now - t < 86400}
+                    push.save()
+        except Exception as e:
+            say(f"looking for receivers to approve: {type(e).__name__}: {e}")
 
 
 async def main():
@@ -491,6 +703,7 @@ async def main():
     if a.list:
         return print(certs.listing(f"{host}:{a.port}"))
     Page.browsers = Browsers(os.path.join(a.keep, "browsers.json"))
+    Page.push = Push(a.keep)
     Page.admin = a.admin.strip().upper()
     conf = QuicConfiguration(alpn_protocols=H3_ALPN, is_client=False, max_datagram_frame_size=65536, idle_timeout=30,
                              reliable_stream_reset=True)
@@ -503,7 +716,8 @@ async def main():
         say("No --admin callsign: everyone sees only their own receivers.")
     elif Page.admin not in hub.codes.values():
         say(f"{Page.admin} has no Enigma code yet: issue one on the hub's Receivers page to sign in with.")
-    while True:
+    watching = asyncio.ensure_future(watch())   # kept, or it may be thrown away half way
+    while not watching.done():
         await asyncio.sleep(60)
         if min(max(certs.turn(), 0), len(certs.certs) - 1) != now:
             now = certs.use(conf)
