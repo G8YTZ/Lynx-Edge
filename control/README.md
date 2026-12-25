@@ -22,7 +22,7 @@ The first time, print the hub's address and its certificates' fingerprints for t
 
 Nothing in it is secret. Save it as `hub.json` beside the page, `docs/control/index.html`. The two files work from any https site; here GitHub Pages serves `docs`. Moving them to another address later means everyone signs in again.
 
-Everything it keeps is in `~/.lynx-control`; lose `hub-key.pem` or `hub-certs.pem` and `hub.json` has to be made again, so keep a copy, privately.
+Everything it keeps is in `~/.lynx-control`; lose `hub-key.pem` or `hub-certs.pem` and `hub.json` has to be made again, so keep a copy, privately. `backup/hub-backup.sh` does that every night: a Synology, or any Linux machine, fetches the hub's settings and this folder over SSH and keeps them encrypted. Run `bash hub-backup.sh setup` there and follow what it says.
 
 ## Signing in
 
