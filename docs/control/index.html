@@ -55,6 +55,7 @@ details{margin-top:1.5rem}summary{cursor:pointer;color:var(--dim)}
 .net .who b{overflow-wrap:anywhere}.net .who .badge{margin-left:auto}
 .net .acts{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.4rem}
 .wifi button{padding:.3rem .8rem;font-size:.9rem}
+.pref{display:flex;align-items:center;gap:.5rem;margin:.35rem 0;color:var(--ink);font-weight:400;width:fit-content}.pref input{width:auto;margin:0}
 .wifi>.acts{margin-top:.7rem}
 .tick{display:flex;align-items:center;gap:.5rem;font-weight:400}.tick input{width:auto;margin:.3rem 0}
 .row{display:flex;flex-wrap:wrap;align-items:center;gap:.3rem 1rem;padding:.6rem 0;border-bottom:1px solid var(--line)}
@@ -294,6 +295,13 @@ function drawWifi(c) {
         button("Use now", () => sure(c, acts, `Move the receiver to ${n.ssid}? The picture drops while it moves. If it can’t reach the hub from there, it comes back by itself within about 3 minutes.`, "Move it", {do: "use", ssid: n.ssid})));
       if (!(n.state === "in use" && n.keep)) acts.append(button("Password", () => netForm(c, n.ssid)));
       if (!n.keep && !d.busy && n.state !== "removing") acts.append(button("Remove", () => sure(c, acts, `Remove ${n.ssid} from the receiver?`, "Remove it", {do: "remove", ssid: n.ssid})));
+      if (n.pref || n.may_pref) {                 // as on the hub's own page: joined first at start-up
+        const l = el("label", "pref"), i = el("input");
+        i.type = "checkbox"; i.checked = n.pref;
+        i.onchange = () => { if (!ask1(c, {do: i.checked ? "prefer" : "unprefer", ssid: n.ssid})) i.checked = !i.checked; };
+        l.append(i, "Preferred: joined first at start-up");
+        row.append(l);
+      }
       row.append(acts);
     }
     return row;
